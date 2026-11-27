@@ -5,6 +5,7 @@ import { KugouAdapter } from './adapters/kugou.adapter';
 import { KuwoAdapter } from './adapters/kuwo.adapter';
 import { NeteaseAdapter } from './adapters/netease.adapter';
 import { QQAdapter } from './adapters/qq.adapter';
+import { QishuiAdapter } from './adapters/qishui.adapter';
 import { KuwoSessionService } from './kuwo-session.service';
 import { MatchingService } from './matching.service';
 import { PlatformsController } from './platforms.controller';
@@ -19,6 +20,7 @@ import { PlatformRegistry } from './registry.service';
     KugouAdapter,
     KuwoAdapter,
     AppleAdapter,
+    QishuiAdapter,
     PlatformRegistry,
     MatchingService,
     KuwoSessionService,

@@ -1,6 +1,8 @@
-export const PLATFORMS = ['netease', 'qq', 'kugou', 'kuwo', 'apple'] as const;
+export const PLATFORMS = ['netease', 'qq', 'kugou', 'kuwo', 'apple', 'qishui'] as const;
 
 export type Platform = (typeof PLATFORMS)[number];
+
+export const IMPORT_PLATFORMS: readonly Platform[] = ['netease', 'qq', 'apple', 'qishui', 'kugou', 'kuwo'];
 
 export type Visibility = 'private' | 'unlisted' | 'public';
 
@@ -51,7 +53,7 @@ export const PLATFORM_META: Record<Platform, PlatformMeta> = {
     search: true,
     write: false,
     auth: 'none',
-    note: '移动端公开接口，无需登录。',
+    note: '无需登录即可读取公开歌单，部分 App 分享页仅提供预览曲目。',
   },
   kuwo: {
     platform: 'kuwo',
@@ -62,7 +64,7 @@ export const PLATFORM_META: Record<Platform, PlatformMeta> = {
     search: true,
     write: false,
     auth: 'none',
-    note: '公开网页与搜索接口可直接读取；可选 KUWO_COOKIE 用于登录态场景。',
+    note: '公开歌单支持分页读取；可选 KUWO_COOKIE 用于搜索。',
   },
   apple: {
     platform: 'apple',
@@ -73,7 +75,18 @@ export const PLATFORM_META: Record<Platform, PlatformMeta> = {
     search: true,
     write: true,
     auth: 'token',
-    note: '读取需要开发者令牌；用户在设置里完成 MusicKit 授权后可写入资料库。',
+    note: '公开歌单可直接读取。配置开发者令牌并完成 MusicKit 授权后可写入资料库。',
+  },
+  qishui: {
+    platform: 'qishui',
+    name: '汽水音乐',
+    short: '汽水',
+    monogram: '汽',
+    read: true,
+    search: false,
+    write: false,
+    auth: 'none',
+    note: '无需登录即可读取公开分享歌单。',
   },
 };
 

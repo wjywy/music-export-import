@@ -33,6 +33,8 @@ import {
 
 export type ExportFormat = 'csv' | 'txt' | 'json';
 
+export const MAX_STORED_PLAYLIST_TRACKS = 2000;
+
 export interface PlaylistDetail {
   id: string;
   title: string;
@@ -222,7 +224,7 @@ export class PlaylistsService {
     );
 
     await this.items.save(
-      tracks.slice(0, 2000).map((track, index) =>
+      tracks.slice(0, MAX_STORED_PLAYLIST_TRACKS).map((track, index) =>
         this.items.create({
           playlistId: playlist.id,
           position: index,
@@ -440,13 +442,13 @@ export class PlaylistsService {
     threshold = 0.7,
     options: { itemIds?: readonly string[]; onProgress?: (completed: number, total: number) => void } = {},
   ): Promise<{ platform: Platform; total: number; matched: number; message: string }> {
-    if (platform !== 'netease' && platform !== 'qq' && platform !== 'apple') {
+    if (platform !== 'netease' && platform !== 'qq' && platform !== 'apple' && platform !== 'kugou') {
       throw new BadRequestException(
-        '目前只支持 QQ 音乐、网易云音乐和 Apple Music。',
+        '请选择支持曲目匹配的目标平台。',
       );
     }
     const effectiveThreshold =
-      platform === 'apple' ? Math.max(threshold, 0.72) : threshold;
+      platform === 'apple' || platform === 'kugou' ? Math.max(threshold, 0.72) : threshold;
     await this.getEntity(id, userId);
     await this.matcher.probe(platform);
 

@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { Platform, PLATFORM_META, PlatformMeta, PLATFORMS } from '../common/platforms';
+import { IMPORT_PLATFORMS, Platform, PLATFORM_META, PlatformMeta, PLATFORMS } from '../common/platforms';
 import { PlatformError } from '../common/platform-error';
 import { ParsedRef, PlatformAdapter } from './adapter.interface';
 import { NeteaseAdapter } from './adapters/netease.adapter';
@@ -7,9 +7,10 @@ import { QQAdapter } from './adapters/qq.adapter';
 import { KugouAdapter } from './adapters/kugou.adapter';
 import { KuwoAdapter } from './adapters/kuwo.adapter';
 import { AppleAdapter } from './adapters/apple.adapter';
+import { QishuiAdapter } from './adapters/qishui.adapter';
 import { resolveRedirect } from './http';
 
-const SHORT_LINK_HOSTS = ['163cn.tv', 'url.cn', 'c6.y.qq.com', 't1.kugou.com'];
+const SHORT_LINK_HOSTS = ['163cn.tv', 'url.cn', 'c6.y.qq.com'];
 
 function extractUrl(text: string): string | null {
   const trimmed = text.trim();
@@ -28,9 +29,10 @@ export class PlatformRegistry {
   constructor(
     netease: NeteaseAdapter,
     qq: QQAdapter,
-    kugou: KugouAdapter,
+    private readonly kugou: KugouAdapter,
     kuwo: KuwoAdapter,
     apple: AppleAdapter,
+    private readonly qishui: QishuiAdapter,
   ) {
     this.adapters = {
       netease,
@@ -38,13 +40,12 @@ export class PlatformRegistry {
       kugou,
       kuwo,
       apple,
+      qishui,
     };
   }
 
   list(): PlatformMeta[] {
-    return (['netease', 'qq'] as Platform[]).map(
-      (platform) => this.adapters[platform].meta,
-    );
+    return IMPORT_PLATFORMS.map((platform) => this.adapters[platform].meta);
   }
 
   get(platform: Platform): PlatformAdapter {
@@ -75,6 +76,10 @@ export class PlatformRegistry {
     }
     const direct = this.parse(url);
     if (direct) return direct;
+    const qishuiShare = await this.qishui.resolveShortLink(url);
+    if (qishuiShare) return qishuiShare;
+    const kugouShare = await this.kugou.resolveShortLink(url);
+    if (kugouShare) return kugouShare;
 
     let host = '';
     try {
@@ -93,7 +98,7 @@ export class PlatformRegistry {
     }
     throw new PlatformError(
       'UNSUPPORTED_LINK',
-      `无法识别 ${host || '这个'} 的链接。目前支持网易云、QQ 音乐、酷狗、酷我、Apple Music 的公开歌单地址。`,
+      `无法识别 ${host || '这个'} 的链接。目前支持 ${IMPORT_PLATFORMS.map((platform) => PLATFORM_META[platform].name).join('、')}的公开歌单地址。`,
     );
   }
 
@@ -109,6 +114,7 @@ export class PlatformRegistry {
       kugou: { configured: true, auth: '公开接口' },
       kuwo: { configured: true, auth: 'KUWO_COOKIE（可选）' },
       apple: { configured: has(process.env.APPLE_MUSIC_TOKEN), auth: 'APPLE_MUSIC_TOKEN' },
+      qishui: { configured: true, auth: '公开歌单' },
     };
   }
 

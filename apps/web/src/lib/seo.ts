@@ -1,3 +1,5 @@
+import { PLAYLIST_SOURCE_NAMES } from './platforms';
+
 /**
  * Central SEO configuration.
  *
@@ -14,14 +16,13 @@ export const SITE = {
   latinName: 'Dukou',
   language: 'zh-CN',
   locale: 'zh_CN',
-  title: '渡口 Dukou · QQ 音乐 / 网易云音乐 / Apple Music 歌单迁移',
-  description:
-    '渡口把 QQ 音乐、网易云音乐、Apple Music 的公开歌单迁移到另一个平台：粘贴链接，自动匹配曲目，扫码授权后一键写进你的账号。支持大歌单、分段导入，登录态加密保存，可随时断开。',
+  title: '渡口 Dukou · 六平台歌单迁移',
+  description: `渡口是网页版歌单迁移工具，可读取 ${PLAYLIST_SOURCE_NAMES}的公开歌单。可迁往 QQ 音乐、网易云音乐或 Apple Music。酷狗、汽水和酷我提供账号写入试用，开放状态以迁移面板为准。`,
   themeColor: '#f5f4ed',
 } as const;
 
 export const OG_IMAGE_URL = `${SITE_URL}og-image.png`;
-export const OG_IMAGE_ALT = '渡口 Dukou — 把歌单，渡到对岸';
+export const OG_IMAGE_ALT = '渡口 Dukou · 支持六个平台的公开歌单';
 export const ICON_URL = `${SITE_URL}icon-512.png`;
 
 export const ROBOTS_INDEX =
@@ -59,27 +60,27 @@ export const HOME_FAQ: FaqEntry[] = [
   {
     question: '可以把歌单迁移到 Apple Music 吗？',
     answer:
-      '可以。没有配置 Apple 开发者 token 时，渡口通过 Soundiiz 免费生成导入链接，超过 200 首会自动分段；配置开发者 token 后，可以在站内用 MusicKit 授权并直接写入资料库。也可以下载 TXT 曲目表，用 TuneMyMusic 手动导入。',
+      '可以。渡口可通过 Soundiiz 免费生成导入链接，超过 200 首会自动分段。启用 MusicKit 时，可授权后直接写入资料库。也可以下载 TXT 曲目表，用 TuneMyMusic 手动导入。',
   },
   {
     question: '迁移会改动我原来的歌单吗？',
     answer:
-      '不会。渡口只读取公开歌单的内容，然后在目标平台新建一张歌单；源平台的歌单不会被修改、移动或删除。',
+      '不会。渡口读取的是公开歌单的曲目，迁移会在目标平台新建一张歌单。',
   },
   {
     question: '需要安装 App 或浏览器插件吗？',
     answer:
-      '不需要。渡口是浏览器里打开的网页工具。写入 QQ 音乐或网易云音乐时，用手机 App 扫码授权一次即可；登录态用 AES-256-GCM 加密保存，也可以在迁移面板里随时断开。',
+      '渡口在浏览器里用。QQ 音乐、网易云音乐、酷狗和汽水用手机扫码连接，酷我用短信验证码连接。',
   },
   {
     question: '大歌单也能迁移吗？',
     answer:
-      '可以。QQ 音乐和网易云音乐按每页 1000 首读取，网易云单张歌单上限 10,000 首；Apple Music 免费导入超过 200 首会自动拆成多段链接，逐段打开即可。',
+      '渡口每张歌单最多保存 2,000 首。部分酷狗分享页只公开预览曲目，导入结果会显示实际读取数量。通过 Soundiiz 迁往 Apple Music 时，超过 200 首会拆成多个链接。',
   },
   {
     question: '支持哪些平台之间的迁移？',
     answer:
-      '来源支持 QQ 音乐、网易云音乐和 Apple Music 公开歌单；目标支持 QQ 音乐、网易云音乐和 Apple Music，共三个平台。',
+      `渡口可读取 ${PLAYLIST_SOURCE_NAMES}的公开歌单。可迁往 QQ 音乐、网易云音乐或 Apple Music。酷狗、汽水和酷我提供账号写入试用，开放状态以迁移面板为准。`,
   },
 ];
 
@@ -174,7 +175,8 @@ export function buildStructuredData({
         priceCurrency: 'CNY',
       },
       featureList: [
-        'QQ 音乐、网易云音乐歌单互相迁移',
+        '导入六个平台的公开歌单',
+        'QQ 音乐、网易云音乐扫码迁移及酷狗、汽水、酷我账号写入试用',
         '通过 Soundiiz 免费导入 Apple Music',
         'Apple Music MusicKit 站内直写',
         '自动匹配曲名、歌手与时长',

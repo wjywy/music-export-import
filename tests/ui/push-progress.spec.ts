@@ -32,10 +32,12 @@ async function progressServer() {
   };
 }
 
-async function openMigration(page: Page, url: string, start = true, connected = () => true) {
+async function openMigration(page: Page, url: string, start = true, connected = () => true,
+  target = '网易云音乐') {
   await page.route('**/api/accounts', (route) => route.fulfill({ json: { accounts: [
     { platform: 'netease', connected: connected(), nickname: '进度测试' },
     { platform: 'qq', connected: false },
+    { platform: 'qishui', available: true, connected: target === '汽水音乐' },
   ] } }));
   await page.route('**/api/playlists/*/push', (route) => route.continue({ url }));
   await page.goto('/login');
@@ -44,7 +46,7 @@ async function openMigration(page: Page, url: string, start = true, connected = 
   await page.getByText('深夜渡口').first().click();
   await page.getByRole('button', { name: /迁移/ }).click();
   const dialog = page.getByRole('dialog', { name: '迁移这张歌单' });
-  await dialog.getByRole('group', { name: '目标平台' }).getByRole('button', { name: '网易云音乐' }).click();
+  await dialog.getByRole('group', { name: '目标平台' }).getByRole('button', { name: target }).click();
   if (start) await dialog.getByRole('button', { name: /一键迁移/ }).click();
   return dialog;
 }
@@ -78,10 +80,10 @@ test('QR status retries a transient error and continues immediately after phone 
   } finally { stream.close(); }
 });
 
-test('real streamed progress stays visible across closing, then completes after verification', async ({ page }) => {
+test('Soda progress stays visible across closing, then shows written tracks after verification', async ({ page }) => {
   const stream = await progressServer();
   try {
-    const dialog = await openMigration(page, stream.url);
+    const dialog = await openMigration(page, stream.url, true, undefined, '汽水音乐');
     await stream.ready;
     const bar = dialog.getByRole('progressbar', { name: '迁移进度' });
     await expect(bar).toHaveAttribute('aria-valuenow', '0');
@@ -101,12 +103,14 @@ test('real streamed progress stays visible across closing, then completes after 
     await page.getByRole('button', { name: /迁移/ }).click();
     await expect(bar).toHaveAttribute('aria-valuenow', '90');
     expect(stream.count()).toBe(1);
+    stream.progress('verifying', 0, 2, 90);
+    await expect(dialog.getByText('正在核对歌单')).toBeVisible();
+    await expect(dialog.getByText('已提交，待核对', { exact: true })).toHaveCount(0);
     stream.progress('verifying', 2, 2, 99);
     await expect(bar).toHaveAttribute('aria-valuenow', '99');
-    await expect(dialog.getByText('正在核对歌单')).toBeVisible();
     stream.progress('done', 1, 1, 100);
-    stream.event({ type: 'result', result: { platform: 'netease', name: '深夜渡口 · 渡口',
-      url: 'https://music.163.com/#/playlist?id=101', added: 2, failed: 0, skipped: 0 } });
+    stream.event({ type: 'result', result: { platform: 'qishui', playlistId: '101', name: '深夜渡口 · 渡口',
+      url: null, added: 2, failed: 0, skipped: 0 } });
     stream.end();
     await expect(bar).toHaveAttribute('aria-valuenow', '100');
     await expect(dialog.getByText('迁移处理完成')).toBeVisible();

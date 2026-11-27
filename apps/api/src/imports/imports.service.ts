@@ -4,10 +4,10 @@ import { Repository } from 'typeorm';
 import { ImportJob } from '../common/entities/import-job.entity';
 import { dedupeTracks } from '../common/tracks';
 import { describeError } from '../common/platform-error';
-import { PLATFORM_META, Platform } from '../common/platforms';
+import { IMPORT_PLATFORMS, PLATFORM_META, Platform } from '../common/platforms';
 import { ParsedRef, PlatformAdapter } from '../platforms/adapter.interface';
 import { PlatformRegistry } from '../platforms/registry.service';
-import { PlaylistsService } from '../playlists/playlists.service';
+import { MAX_STORED_PLAYLIST_TRACKS, PlaylistsService } from '../playlists/playlists.service';
 import { NeteaseAccountService } from '../accounts/netease-account.service';
 import { BatchImportDto, CreateImportDto } from './dto';
 
@@ -80,9 +80,9 @@ export class ImportsService {
   }
 
   private assertSupported(ref: ParsedRef): void {
-    if (ref.platform !== 'netease' && ref.platform !== 'qq' && ref.platform !== 'apple') {
+    if (!IMPORT_PLATFORMS.includes(ref.platform)) {
       throw new BadRequestException(
-        '目前支持 QQ 音乐、网易云音乐和 Apple Music 的公开歌单。',
+        `目前支持 ${IMPORT_PLATFORMS.map((platform) => PLATFORM_META[platform].name).join('、')}的公开歌单。`,
       );
     }
   }
@@ -104,15 +104,19 @@ export class ImportsService {
       const remote = ref.platform === 'netease'
         ? await this.netease.fetchPlaylist(userId, ref, adapter)
         : await adapter.fetchPlaylist(ref);
+      const fetched = remote.tracks.length;
       const deduped = dedupeTracks(remote.tracks);
-      remote.tracks = deduped.tracks;
+      remote.tracks = deduped.tracks.slice(0, MAX_STORED_PLAYLIST_TRACKS);
       const total = remote.tracks.length;
+      const notes = [remote.warning];
+      if (deduped.tracks.length > total) notes.push(`每张歌单最多保存 ${total} 首，已保留前 ${total} 首。`);
+      const warning = notes.filter(Boolean).join(' ');
       await update({
         progress: 42,
         total,
         duplicateCount: deduped.removed,
         resultTitle: dto.title ?? remote.name,
-        message: `读取到 ${total} 首曲目${deduped.removed ? `，去除 ${deduped.removed} 首重复` : ''}。${remote.warning ? ` ${remote.warning}` : ''}`,
+        message: `读取到 ${fetched} 首曲目${deduped.removed ? `，去除 ${deduped.removed} 首重复` : ''}。${warning ? ` ${warning}` : ''}`,
       });
 
       if (dto.title) remote.name = dto.title;
@@ -152,7 +156,7 @@ export class ImportsService {
         status: 'succeeded',
         progress: 100,
         matched,
-        message: `已导入 ${total} 首${matchNote}${remote.warning ? ` ${remote.warning}` : ''}`,
+        message: `已导入 ${total} 首${matchNote}${warning ? ` ${warning}` : ''}`,
       });
     } catch (error) {
       await update({
@@ -203,6 +207,8 @@ export class ImportsService {
         })),
       );
       const deduped = dedupeTracks(combined);
+      const storedTracks = deduped.tracks.slice(0, MAX_STORED_PLAYLIST_TRACKS);
+      const total = storedTracks.length;
       const platforms = new Set(remotes.map((entry) => entry.ref.platform));
       const title =
         dto.title?.trim() ||
@@ -211,7 +217,7 @@ export class ImportsService {
       await update({
         status: 'saving',
         progress: 58,
-        total: deduped.tracks.length,
+        total,
         duplicateCount: deduped.removed,
         resultTitle: title,
         message: `读取完成：${combined.length} 首，去除重复 ${deduped.removed} 首。`,
@@ -227,13 +233,13 @@ export class ImportsService {
           coverUrl: remotes[0].remote.coverUrl,
           sourcePlatform: platforms.size === 1 ? remotes[0].ref.platform : null,
         },
-        deduped.tracks,
+        storedTracks,
       );
 
       await update({
         progress: 70,
         playlistId: playlist.id,
-        message: `已合并《${title}》，共 ${deduped.tracks.length} 首。`,
+        message: `已合并《${title}》，共 ${total} 首。`,
       });
 
       let matched = 0;
@@ -247,18 +253,20 @@ export class ImportsService {
         try {
           const result = await this.playlists.match(playlist.id, userId, dto.targetPlatform);
           matched = result.matched;
-          matchNote = `，${PLATFORM_META[dto.targetPlatform].name}匹配 ${matched} / ${deduped.tracks.length} 首`;
+          matchNote = `，${PLATFORM_META[dto.targetPlatform].name}匹配 ${matched} / ${total} 首`;
         } catch (error) {
           matchNote = `；匹配失败：${describeError(error)}`;
         }
       }
 
       const failureNote = failures.length ? `；${failures.length} 张失败：${failures.join('；')}` : '';
+      const warnings = remotes.flatMap(({ remote }) => remote.warning ? [`《${remote.name}》${remote.warning}`] : []);
+      if (deduped.tracks.length > total) warnings.push(`每张歌单最多保存 ${total} 首，已保留前 ${total} 首。`);
       await update({
         status: 'succeeded',
         progress: 100,
         matched,
-        message: `已合并 ${remotes.length} 张歌单，共 ${deduped.tracks.length} 首（去重 ${deduped.removed} 首）${matchNote}${failureNote}`,
+        message: `已合并 ${remotes.length} 张歌单，共 ${total} 首（去重 ${deduped.removed} 首）${matchNote}${failureNote}${warnings.length ? `。${warnings.join(' ')}` : ''}`,
       });
     } catch (error) {
       await update({

@@ -11,6 +11,7 @@ import { PlatformCredential } from '../common/entities/platform-credential.entit
 import { CredentialCipher } from '../platforms/credential-cipher.service';
 import type { PlaylistDetail } from '../playlists/playlists.service';
 import type { ReportPushProgress } from '../common/push-progress';
+import { TransferTracks } from '../common/transfer-tracks';
 import {
   AccountPushResult,
   AccountQr,
@@ -151,19 +152,23 @@ export class QqAccountService {
     report?: ReportPushProgress,
   ): Promise<AccountPushResult> {
     const session = await this.readSession(userId);
-    const mids = this.collectMids(detail);
-    if (mids.length === 0) {
-      throw new BadRequestException(
-        '还没有可写入的 QQ 音乐曲目。先在「送达」里匹配到 QQ 音乐，或从 QQ 音乐歌单导入。',
-      );
-    }
-
-    const numericIds = await this.resolveNumericIds(mids, session.token, report);
-    if (numericIds.length === 0) {
-      throw new BadGatewayException('QQ 音乐没有解析出可写入的歌曲 ID。');
-    }
-
     const playlistName = compactPlaylistName(name ?? detail.title, 20);
+    const transfer = this.collectMids(detail);
+    const mids = [...transfer.targets.keys()];
+    const resolved = await this.resolveNumericIds(mids, session.token, report);
+    const byId = new Map<string, string>();
+    for (const [mid, id] of resolved) {
+      if (byId.has(id)) transfer.mark([mid], 'duplicate');
+      else byId.set(id, mid);
+    }
+    transfer.mark(mids.filter((mid) => !resolved.has(mid)), 'unresolved');
+    const numericIds = [...byId.keys()];
+    if (!numericIds.length) return {
+      platform: 'qq', playlistId: '', name: playlistName, url: null, added: 0,
+      skipped: detail.items.length, failed: 0, warning: '没有找到可写入的 QQ 音乐曲目。', ...transfer.details(),
+    };
+    const mark = (ids: string[], reason: Parameters<TransferTracks['mark']>[1]) =>
+      transfer.mark(ids.map((id) => byId.get(id)!), reason);
     report?.('creating', 0, 1);
     const create = await this.call(
       '/user/playlist/create',
@@ -190,6 +195,7 @@ export class QqAccountService {
     let added = 0;
     let skipped = detail.items.length - numericIds.length;
     let failed = 0;
+    let unverified = 0;
     let submitted = 0;
     report?.('writing', 0, numericIds.length);
 
@@ -206,19 +212,26 @@ export class QqAccountService {
           }),
         },
         session.token,
-      );
-      if (response.status === 401) {
-        throw new UnauthorizedException('QQ 音乐登录已过期，请重新扫码。');
+      ).catch(() => null);
+      if (!response) {
+        unverified = chunk.length;
+        failed = numericIds.length - submitted - chunk.length;
+        mark(chunk, 'unverified');
+        mark(numericIds.slice(submitted + chunk.length), 'not_written');
+        break;
       }
       const data = response.body.data as
         | { changed?: boolean; verification?: { status?: string } }
         | undefined;
       if (response.status !== 200 || Number(response.body.code ?? 0) !== 200) {
-        failed += chunk.length;
+        failed = numericIds.length - submitted;
+        mark(chunk, 'write_failed');
+        mark(numericIds.slice(submitted + chunk.length), 'not_written');
         break;
       }
       if (data?.changed === false) {
         skipped += chunk.length;
+        mark(chunk, 'already_present');
       } else {
         added += chunk.length;
       }
@@ -234,12 +247,13 @@ export class QqAccountService {
       added,
       skipped,
       failed,
+      ...(unverified ? { unverified } : {}),
+      ...transfer.details(),
     };
   }
 
-  private collectMids(detail: PlaylistDetail): string[] {
-    const seen = new Set<string>();
-    const mids: string[] = [];
+  private collectMids(detail: PlaylistDetail): TransferTracks {
+    const transfer = new TransferTracks();
     for (const item of detail.items) {
       const match = item.matches.find(
         (entry) => entry.platform === 'qq' && entry.status === 'matched',
@@ -248,25 +262,21 @@ export class QqAccountService {
         match?.remoteId ??
         (item.sourcePlatform === 'qq' ? qqMidFromUrl(item.sourceUrl) : null);
       const value = (mid ?? '').trim();
-      if (!value || value === '0' || seen.has(value)) continue;
-      seen.add(value);
-      mids.push(value);
+      transfer.add(item, value === '0' ? null : value);
     }
-    return mids;
+    return transfer;
   }
 
   private async resolveNumericIds(
     mids: string[],
     token: string,
     report?: ReportPushProgress,
-  ): Promise<string[]> {
+  ): Promise<Map<string, string>> {
     const direct = uniqueNumericIds(mids);
+    const resolved = new Map(direct.map((id) => [id, id]));
     const needResolve = mids.filter((mid) => !/^\d{1,20}$/.test(mid));
     let completed = direct.length;
     report?.('resolving', completed, mids.length);
-    if (direct.length === mids.length) return direct;
-
-    const resolved: string[] = [...direct];
     for (const chunk of chunkArray(needResolve, RESOLVE_BATCH)) {
       const response = await this.call(
         '/song/batch',
@@ -278,18 +288,19 @@ export class QqAccountService {
         token,
       );
       const payload = (response.body.data ?? response.body) as {
-        results?: { code?: number; song?: { id?: number } }[];
+        results?: { code?: number; mid?: string; song?: { id?: number; mid?: string } }[];
       };
-      for (const result of payload.results ?? []) {
-        if (result.code === 200 && result.song?.id) {
-          resolved.push(String(result.song.id));
-        }
+      const results = payload.results ?? [];
+      for (const [index, result] of results.entries()) {
+        const mid = result.mid ?? result.song?.mid ?? (results.length === chunk.length ? chunk[index] : undefined);
+        const id = String(result.song?.id ?? '');
+        if (result.code === 200 && mid && chunk.includes(mid) && /^[1-9]\d{0,19}$/.test(id)) resolved.set(mid, id);
       }
       completed += chunk.length;
       report?.('resolving', completed, mids.length);
     }
 
-    return uniqueNumericIds(resolved);
+    return resolved;
   }
 
   private async fetchProfile(token: string): Promise<{ nickname: string | null }> {

@@ -1,7 +1,7 @@
 {
   "name": "渡口 Dukou · 歌单迁移",
   "short_name": "渡口",
-  "description": "把 QQ 音乐、网易云音乐和 Apple Music 的公开歌单迁移到另一个平台。",
+  "description": "导入 QQ 音乐、网易云音乐、Apple Music、汽水音乐、酷狗音乐、酷我音乐的公开歌单，带到下一个平台。",
   "lang": "zh-CN",
   "dir": "ltr",
   "start_url": ".",

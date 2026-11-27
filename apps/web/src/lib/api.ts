@@ -14,6 +14,7 @@ import type {
   PlaylistSummary,
   PushResult,
   PushProgress,
+  QishuiVerificationAction,
   User,
 } from './types';
 import { PushStreamError, readPushStream } from './push-progress';
@@ -159,11 +160,23 @@ export const api = {
   startAccountQr: (platform: AccountPlatform) =>
     request<AccountQr>(`/accounts/${platform}/qr`, {
       method: 'POST',
-      timeoutMs: ACCOUNT_QR_TIMEOUT_SECONDS * 1000,
+      timeoutMs: (platform === 'qishui' ? 55 : ACCOUNT_QR_TIMEOUT_SECONDS) * 1000,
     }),
   checkAccountQr: (platform: AccountPlatform, key: string) =>
     request<AccountQrStatus>(`/accounts/${platform}/qr/${encodeURIComponent(key)}`, {
-      timeoutMs: 5000,
+      timeoutMs: platform === 'qishui' ? 55_000 : platform === 'kugou' ? 50_000 : 5_000,
+    }),
+  verifyQishuiQr: (key: string, action: QishuiVerificationAction) =>
+    request<AccountQrStatus>(`/accounts/qishui/qr/${encodeURIComponent(key)}/verification`, {
+      method: 'POST', body: jsonBody(action), timeoutMs: 55_000,
+    }),
+  startKuwoSms: (phone: string, allowAccountCreation: boolean) =>
+    request<{ key: string; expiresAt: string }>('/accounts/kuwo/sms', {
+      method: 'POST', body: jsonBody({ phone, allowAccountCreation }), timeoutMs: 55_000,
+    }),
+  verifyKuwoSms: (key: string, code: string) =>
+    request<AccountQrStatus>(`/accounts/kuwo/sms/${encodeURIComponent(key)}/verify`, {
+      method: 'POST', body: jsonBody({ code }), timeoutMs: 55_000,
     }),
   connectAccountCookie: (platform: AccountPlatform, cookie: string) =>
     request<AccountStatus>(`/accounts/${platform}/cookie`, {
@@ -173,10 +186,11 @@ export const api = {
     }),
   disconnectAccount: (platform: AccountPlatform) =>
     request<{ ok: boolean }>(`/accounts/${platform}`, { method: 'DELETE' }),
-  pushPlaylist: (playlistId: string, platform: AccountPlatform, onProgress?: (value: PushProgress) => void, signal?: AbortSignal) =>
+  pushPlaylist: (playlistId: string, platform: AccountPlatform, onProgress?: (value: PushProgress) => void, signal?: AbortSignal,
+    options?: { confirmPublic?: boolean; resumeEmpty?: boolean }) =>
     request<PushResult>(`/playlists/${playlistId}/push`, {
       method: 'POST',
-      body: jsonBody({ platform }),
+      body: jsonBody({ platform, ...options }),
       timeoutMs: 900_000,
       headers: onProgress ? { accept: 'text/event-stream' } : undefined,
       onProgress,

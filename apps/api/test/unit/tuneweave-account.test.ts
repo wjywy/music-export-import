@@ -1,0 +1,454 @@
+import assert from 'node:assert/strict';
+import { createServer, IncomingMessage, ServerResponse } from 'node:http';
+import test, { TestContext } from 'node:test';
+import { ConfigService } from '@nestjs/config';
+import { PlatformCredential } from '../../src/common/entities/platform-credential.entity';
+import { CredentialCipher } from '../../src/platforms/credential-cipher.service';
+import { TuneWeaveAccountService } from '../../src/accounts/tuneweave-account.service';
+import { TuneWeaveClient } from '../../src/accounts/tuneweave.client';
+import type { PlaylistDetail } from '../../src/playlists/playlists.service';
+
+type Platform = 'kuwo' | 'qishui';
+type Route = (request: IncomingMessage, body: Record<string, unknown>, response: ServerResponse) => unknown;
+
+function login(platform: 'kuwo' | 'soda') {
+  return {
+    state: 'confirmed',
+    caller_credential: { format: 'tuneweave_credential_v1', platform, value: 'twc1_initial' },
+    profile: { platform, user_id: '42', authenticated: true, nickname: '测试账户' },
+  };
+}
+
+async function setup(t: TestContext, route: Route) {
+  const requests: string[] = [];
+  const server = createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    requests.push(request.url ?? '');
+    try {
+      response.setHeader('Content-Type', 'application/json');
+      const data = await route(request, body ? JSON.parse(body) : {}, response);
+      if (!response.writableEnded) response.end(JSON.stringify({ ok: true, data }));
+    } catch (error) {
+      response.statusCode = 500;
+      response.end(JSON.stringify({ ok: false, error: { code: 'fixture_failed' } }));
+      assert.fail(error instanceof Error ? error.message : 'Unexpected fixture failure');
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const config = new ConfigService({
+    TUNEWEAVE_URL: `http://127.0.0.1:${address.port}`, TUNEWEAVE_SODA_ENABLED: 'true',
+  });
+  const rows = new Map<string, PlatformCredential>();
+  const credentials = {
+    async findOneBy({ userId, platform }: PlatformCredential) {
+      const row = rows.get(`${userId}:${platform}`);
+      return row ? { ...row } : null;
+    },
+    async upsert(row: PlatformCredential) {
+      const id = `${row.userId}:${row.platform}`;
+      rows.set(id, { ...row, id, createdAt: new Date() });
+    },
+    async update(condition: Partial<PlatformCredential>, patch: Partial<PlatformCredential>) {
+      const row = rows.get(condition.id!);
+      if (!row || row.encryptedToken !== condition.encryptedToken) return { affected: 0 };
+      Object.assign(row, patch);
+      return { affected: 1 };
+    },
+    async delete(condition: Partial<PlatformCredential>) {
+      const key = condition.id ?? `${condition.userId}:${condition.platform}`;
+      if (!condition.encryptedToken || rows.get(key)?.encryptedToken === condition.encryptedToken) rows.delete(key);
+    },
+  };
+  const cipher = new CredentialCipher(config);
+  const service = new TuneWeaveAccountService(new TuneWeaveClient(config), credentials as never, cipher);
+  const connect = async (platform: Platform, userId = 'alice') => {
+    await credentials.upsert({ userId, platform, encryptedToken: cipher.encrypt(JSON.stringify({
+      credential: 'twc1_initial', nickname: null,
+    })) } as PlatformCredential);
+  };
+  return { service, requests, rows, connect };
+}
+
+function detail(platform?: Platform, size = 2): PlaylistDetail {
+  return {
+    id: 'test', title: '测试歌单', description: null, coverUrl: null, sourcePlatform: platform ?? null,
+    sourceUrl: null, visibility: 'private', createdAt: new Date(0), updatedAt: new Date(0), itemCount: size, matches: {},
+    items: Array.from({ length: size }, (_, index) => ({
+      id: String(index), position: index, title: `歌曲${index + 1}`, artist: '歌手', durationMs: 180_000,
+      album: null, coverUrl: null, matches: [], sourcePlatform: platform ?? null,
+      sourceUrl: platform === 'qishui' ? `https://qishui.douyin.com/qishui/share/track?track_id=${index + 1}` : null,
+    })),
+  };
+}
+
+test('allows the private Docker TuneWeave origin and requires HTTPS for other remote hosts', () => {
+  const client = new TuneWeaveClient(new ConfigService({ TUNEWEAVE_URL: 'http://tuneweave:7832' }));
+  assert.equal(client.available('kuwo'), true);
+  for (const origin of ['http://tuneweave:8080', 'http://tuneweave.example.com:7832', 'http://192.168.1.2:7832']) {
+    assert.throws(() => new TuneWeaveClient(new ConfigService({ TUNEWEAVE_URL: origin })), /HTTPS origin/);
+  }
+});
+
+test('isolates TuneWeave QR and SMS transactions and encrypts confirmed credentials', async (t) => {
+  const image = `data:image/png;base64,${'A'.repeat(3_000)}`;
+  const { service, requests, rows } = await setup(t, (request, body) => {
+    switch (request.url) {
+      case '/v1/auth/qr':
+        assert.deepEqual(body, { platform: 'soda', credential_mode: 'client' });
+        return { transaction_id: 'upstream-qr', url: image, image_data_url: image };
+      case '/v1/auth/qr/upstream-qr': return login('soda');
+      case '/v1/auth/challenges':
+        assert.equal(body.allow_account_creation, true);
+        assert.equal(body.credential_mode, 'client');
+        return { transaction_id: 'upstream-sms', state: 'waiting' };
+      case '/v1/auth/challenges/upstream-sms/verify':
+        assert.deepEqual(body, { code: '12345' });
+        return login('kuwo');
+      default: assert.fail('Unexpected request');
+    }
+  });
+  const qr = await service.startQr('alice');
+  assert.equal(qr.image, image);
+  assert.notEqual(qr.key, 'upstream-qr');
+  assert.deepEqual(await service.checkQr('bob', qr.key), { status: 'expired' });
+  assert.equal((await service.checkQr('alice', qr.key)).status, 'authorized');
+  assert.equal((await service.status('alice', 'qishui')).connected, true);
+  assert.ok(!rows.get('alice:qishui')?.encryptedToken.includes('twc1_initial'));
+
+  await assert.rejects(service.startSms('alice', '13800000000', false), /先确认/);
+  const sms = await service.startSms('alice', '13800000000', true);
+  await assert.rejects(service.startSms('alice', '13800000000', true), /频繁/);
+  await assert.rejects(service.verifySms('bob', sms.key, '12345'), /已失效/);
+  assert.equal((await service.verifySms('alice', sms.key, '12345')).status, 'authorized');
+  await assert.rejects(service.verifySms('alice', sms.key, '12345'), /已失效/);
+  assert.equal(requests.filter((path) => path.endsWith('/verify')).length, 1);
+  await service.disconnect('alice', 'kuwo');
+  assert.equal((await service.status('alice', 'kuwo')).connected, false);
+});
+
+test('matches Kuwo public search, requires public consent, writes by account and restores source order', async (t) => {
+  const { service, requests, connect } = await setup(t, (request, body) => {
+    if (request.url?.startsWith('/v1/search?')) {
+      assert.equal(request.headers['x-tuneweave-credential'], undefined);
+      const title = new URL(request.url, 'http://127.0.0.1').searchParams.get('q')?.split(' ')[0];
+      return [{ type: 'track', data: {
+        id: title?.endsWith('1') ? '1' : '2', platform: 'kuwo', name: title,
+        artists: [{ name: '歌手' }], duration_ms: 180_000,
+      } }];
+    }
+    assert.equal(request.headers['x-tuneweave-credential'], 'twc1_initial');
+    const refs = ['kuwo:1', 'kuwo:2'];
+    switch (request.url) {
+      case '/v1/playlists':
+        assert.equal(body.visibility, 'public');
+        return { playlist_ref: 'kuwo:80', playlist: { id: '80', name: body.name, track_count: 0 } };
+      case '/v1/playlists/kuwo:80/tracks':
+        assert.deepEqual(body.refs, refs);
+        return { playlist_ref: 'kuwo:80', item_refs: refs, cloud_track_count: 2 };
+      case '/v1/playlists/kuwo:80/tracks/order':
+        assert.equal(request.method, 'PUT');
+        assert.deepEqual(body.refs, refs);
+        return { playlist_ref: 'kuwo:80', track_refs: refs };
+      default: assert.fail('Unexpected request');
+    }
+  });
+  await connect('kuwo');
+  await assert.rejects(service.push('alice', 'kuwo', detail()), /先确认公开/);
+  await assert.rejects(service.push('bob', 'kuwo', detail(), undefined, true), /先连接/);
+  assert.equal(requests.length, 0);
+  const result = await service.push('alice', 'kuwo', detail(), undefined, true);
+  assert.deepEqual(result, {
+    platform: 'kuwo', playlistId: '80', name: '测试歌单 · 渡口', url: 'https://www.kuwo.cn/playlist_detail/80',
+    added: 2, skipped: 0, failed: 0,
+  });
+});
+
+test('completes Soda SMS verification on the original user-bound QR', async (t) => {
+  const { service, requests, rows } = await setup(t, (request, body) => {
+    if (request.url === '/v1/auth/qr') return { transaction_id: 'upstream-qr', url: 'https://example.com/qr' };
+    if (request.url === '/v1/auth/qr/upstream-qr') {
+      return { state: 'verification_required', verification: {
+        methods: ['sms'], masked_destination: '139****1234', resend_after_secs: 0,
+      } };
+    }
+    assert.equal(request.url, '/v1/auth/qr/upstream-qr/verification');
+    if (body.action === 'send_sms') {
+      assert.deepEqual(body, { action: 'send_sms' });
+      return { state: 'verification_required', verification: {
+        methods: ['sms'], masked_destination: '139****1234', resend_after_secs: 60,
+      } };
+    }
+    assert.deepEqual(body, { action: 'submit_sms', code: '123456' });
+    return login('soda');
+  });
+  const qr = await service.startQr('alice');
+  await assert.rejects(service.verifyQr('alice', qr.key, { action: 'send_sms' }), /没有为这次扫码提供/);
+  const state = await service.checkQr('alice', qr.key);
+  assert.equal(state.status, 'verification_required');
+  assert.equal(state.verification?.maskedDestination, '139****1234');
+  assert.equal((await service.checkQr('alice', qr.key)).status, 'verification_required');
+  assert.deepEqual(await service.verifyQr('bob', qr.key, { action: 'send_sms' }), { status: 'expired' });
+  await assert.rejects(service.verifyQr('alice', qr.key, { action: 'verify_up_sms' }), /没有为这次扫码提供/);
+  const sent = await service.verifyQr('alice', qr.key, { action: 'send_sms' });
+  assert.equal(sent.verification?.resendAfterSeconds, 60);
+  assert.ok(!rows.has('alice:qishui'));
+  const complete = await service.verifyQr('alice', qr.key, { action: 'submit_sms', code: '123456' });
+  assert.equal(complete.status, 'authorized');
+  assert.ok(rows.has('alice:qishui'));
+  assert.equal(requests.filter((path) => path.endsWith('/verification')).length, 2);
+});
+
+test('continues polling Soda after it accepts an outgoing SMS', async (t) => {
+  let verified = false;
+  const { service } = await setup(t, (request, body) => {
+    if (request.url === '/v1/auth/qr') return { transaction_id: 'upstream-qr', url: 'https://example.com/qr' };
+    if (request.url === '/v1/auth/qr/upstream-qr/verification') {
+      assert.deepEqual(body, { action: 'verify_up_sms' });
+      verified = true;
+      return { state: 'scanned' };
+    }
+    if (verified) return login('soda');
+    return { state: 'verification_required', verification: {
+      methods: ['up_sms'], up_sms: { destination: '10612345', message: '短信内容' },
+    } };
+  });
+  const qr = await service.startQr('alice');
+  const state = await service.checkQr('alice', qr.key);
+  assert.deepEqual(state.verification?.outgoingSms, { destination: '10612345', message: '短信内容' });
+  assert.deepEqual(await service.verifyQr('alice', qr.key, { action: 'verify_up_sms' }), { status: 'scanned' });
+  assert.equal((await service.checkQr('alice', qr.key)).status, 'authorized');
+});
+
+test('verifies Soda privacy before writing and counts only tracks found by the readback', async (t) => {
+  const { service, requests, connect } = await setup(t, (request, body, response) => {
+    if (request.url === '/v1/playlists') {
+      assert.equal(body.visibility, 'private');
+      assert.equal(request.headers['x-tuneweave-credential'], 'twc1_initial');
+      response.setHeader('x-tuneweave-updated-credential', 'soda=twc1_rotated');
+      return { playlist_ref: 'soda:80', playlist: { id: '80', name: body.name, track_count: 0 } };
+    }
+    assert.equal(request.headers['x-tuneweave-credential'], 'twc1_rotated');
+    if (request.url === '/v1/playlists/soda:80') {
+      assert.equal(request.method, 'GET');
+      return { id: '80', ref: 'soda:80', name: '测试歌单 · 渡口', track_count: 0,
+        extensions: { is_private: true } };
+    }
+    if (request.url === '/v1/playlists/soda:80/tracks?limit=100&offset=0') {
+      assert.equal(request.method, 'GET');
+      return [
+        { id: '1', ref: 'soda:1', platform: 'soda' },
+        { id: '1', ref: 'soda:1', platform: 'soda' },
+        { id: '2', ref: 'soda:2', platform: 'soda' },
+        { id: '3', ref: 'soda:3', platform: 'kuwo' },
+        { id: '5', ref: 'soda:4', platform: 'soda' },
+        { id: '101', ref: 'soda:101', platform: 'soda' },
+      ];
+    }
+    assert.equal(request.url, '/v1/playlists/soda:80/tracks');
+    assert.equal(request.method, 'POST');
+    const refs = body.refs as string[];
+    assert.equal(refs.length, 100);
+    return { playlist_ref: 'soda:80', item_refs: refs, cloud_track_count: 99 };
+  });
+  await connect('qishui');
+  const result = await service.push('alice', 'qishui', detail('qishui', 102));
+  assert.equal(result.added, 2);
+  assert.equal(result.unverified, 98);
+  assert.equal(result.failed, 2);
+  assert.equal(result.url, null);
+  assert.deepEqual(requests, ['/v1/playlists', '/v1/playlists/soda:80', '/v1/playlists/soda:80/tracks',
+    ...Array<string>(3).fill('/v1/playlists/soda:80/tracks?limit=100&offset=0')]);
+  assert.equal(result.trackIssues?.filter((item) => item.reason === 'unverified').length, 98);
+  assert.equal(result.trackIssues?.[0].title, '歌曲3');
+  assert.deepEqual(result.trackIssues?.slice(-2).map((item) => [item.title, item.reason]), [
+    ['歌曲101', 'not_written'], ['歌曲102', 'not_written'],
+  ]);
+});
+
+test('retries a transient Soda readback after an uncertain write and confirms the batch without submitting again', async (t) => {
+  const playlist = { id: '80', ref: 'soda:80', name: '测试歌单 · 渡口', track_count: 0,
+    extensions: { is_private: true } };
+  let reads = 0;
+  const submissions: string[][] = [];
+  const { service, connect } = await setup(t, (request, body, response) => {
+    assert.equal(request.headers['x-tuneweave-credential'], 'twc1_initial');
+    if (request.url === '/v1/playlists') return { playlist_ref: playlist.ref, playlist };
+    if (request.url === `/v1/playlists/${playlist.ref}`) return playlist;
+    if (request.url === `/v1/playlists/${playlist.ref}/tracks`) {
+      assert.equal(request.method, 'POST');
+      const refs = body.refs as string[];
+      submissions.push(refs);
+      if (submissions.length === 1) return { playlist_ref: playlist.ref, item_refs: refs, cloud_track_count: 100 };
+      response.statusCode = 502;
+      response.end(JSON.stringify({ ok: false, error: { code: 'upstream_error', details: { write_outcome: 'unconfirmed' } } }));
+      return;
+    }
+    assert.equal(request.method, 'GET');
+    assert.equal(request.url, `/v1/playlists/${playlist.ref}/tracks?limit=63&offset=100`);
+    if (++reads === 1) {
+      response.statusCode = 502;
+      response.end(JSON.stringify({ ok: false, error: { code: 'upstream_error' } }));
+      return;
+    }
+    return submissions[1].map((ref) => ({ id: ref.slice(5), ref, platform: 'soda' }));
+  });
+  await connect('qishui');
+  const progress: [string, number, number][] = [];
+  const result = await service.push('alice', 'qishui', detail('qishui', 163), undefined, false,
+    (...event) => progress.push(event));
+  assert.deepEqual(result, {
+    platform: 'qishui', playlistId: '80', name: playlist.name, url: null, added: 163, skipped: 0, failed: 0,
+  });
+  assert.deepEqual(progress.filter(([stage]) => stage === 'verifying'), [['verifying', 100, 163], ['verifying', 163, 163]]);
+  assert.equal(reads, 2);
+  assert.deepEqual(submissions.map((refs) => refs.length), [100, 63]);
+});
+
+test('resumes one existing private Soda playlist and names unmatched tracks', async (t) => {
+  const empty = { id: '80', ref: 'soda:80', name: '测试歌单 · 渡口', track_count: 0 };
+  const { service, requests, connect } = await setup(t, (request, body) => {
+    switch (request.url) {
+      case '/v1/account/playlists?platform=soda&limit=100&offset=0':
+        return [{ ...empty, track_count: null, extensions: { library_section: 'created' } }];
+      case '/v1/playlists/soda:80':
+        return { ...empty, extensions: { is_private: true } };
+      case '/v1/playlists/soda:80/tracks':
+        assert.deepEqual(body.refs, ['soda:1']);
+        return { playlist_ref: 'soda:80', item_refs: ['soda:1'], cloud_track_count: 1 };
+      default:
+        assert.ok(request.url?.startsWith('/v1/search?'));
+        return [];
+    }
+  });
+  const playlist = detail('qishui');
+  playlist.items[1].sourceUrl = null;
+  await connect('qishui');
+  const result = await service.push('alice', 'qishui', playlist, undefined, false, undefined, true);
+  assert.equal(result.playlistId, '80');
+  assert.equal(result.added, 1);
+  assert.equal(result.skipped, 1);
+  assert.deepEqual(result.trackIssues, [{ title: '歌曲2', artist: '歌手', position: 1, reason: 'unmatched' }]);
+  assert.equal(requests.includes('/v1/playlists'), false);
+});
+
+test('never submits Soda tracks before an explicitly private readback', async (t) => {
+  const empty = { id: '80', ref: 'soda:80', name: '测试歌单 · 渡口', track_count: 0 };
+  const { service, requests, connect } = await setup(t, (request) => {
+    assert.ok(request.url === '/v1/playlists' || request.url === '/v1/playlists/soda:80');
+    return request.url === '/v1/playlists' ? { playlist_ref: 'soda:80', playlist: empty } : empty;
+  });
+  await connect('qishui');
+  const result = await service.push('alice', 'qishui', detail('qishui'));
+  assert.equal(result.added, 0);
+  assert.equal(result.failed, 2);
+  assert.ok(result.trackIssues?.every((issue) => issue.reason === 'privacy_unconfirmed'));
+  assert.deepEqual(requests, ['/v1/playlists', '/v1/playlists/soda:80']);
+});
+
+test('Soda searches public tracks concurrently and serializes credential-aware fallbacks', async (t) => {
+  let publicActive = 0;
+  let peakPublic = 0;
+  let privateActive = 0;
+  let privateToken = 'twc1_initial';
+  const publicQueries: number[] = [];
+  const privateQueries: number[] = [];
+  const { service, connect } = await setup(t, async (request, body, response) => {
+    if (request.url?.startsWith('/v1/search?')) {
+      const q = new URL(request.url, 'http://localhost').searchParams.get('q') ?? '';
+      const index = Number(q.match(/^歌曲(\d+)/)?.[1]);
+      assert.ok(index > 0);
+      const credential = request.headers['x-tuneweave-credential'];
+      if (credential) {
+        assert.equal(credential, privateToken);
+        assert.equal(privateActive, 0);
+        privateActive += 1;
+        privateQueries.push(index);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        privateActive -= 1;
+        privateToken = `twc1_update${privateQueries.length}`;
+        response.setHeader('x-tuneweave-updated-credential', `soda=${privateToken}`);
+      } else {
+        publicQueries.push(index);
+        publicActive += 1;
+        peakPublic = Math.max(publicActive, peakPublic);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        publicActive -= 1;
+        if (index === 2) return [];
+        if (index === 3) {
+          response.statusCode = 502;
+          return [];
+        }
+      }
+      return [{ type: 'track', data: { id: String(index), platform: 'soda',
+        name: `歌曲${index}`, artists: [{ name: '歌手' }], duration_ms: 180_000 } }];
+    }
+    assert.equal(request.headers['x-tuneweave-credential'], privateToken);
+    const empty = { id: '80', ref: 'soda:80', name: '测试歌单 · 渡口', track_count: 0 };
+    if (request.url === '/v1/playlists') return { playlist_ref: 'soda:80', playlist: empty };
+    if (request.url === '/v1/playlists/soda:80') return { ...empty, extensions: { is_private: true } };
+    assert.equal(request.url, '/v1/playlists/soda:80/tracks');
+    assert.deepEqual(body.refs, Array.from({ length: 8 }, (_, index) => `soda:${index + 1}`));
+    return { playlist_ref: 'soda:80', item_refs: body.refs, cloud_track_count: 8 };
+  });
+  const playlist = detail(undefined, 8);
+  playlist.items.push({ ...playlist.items[0], id: 'duplicate', position: 8 });
+  await connect('qishui');
+  const progress: number[] = [];
+  const result = await service.push('alice', 'qishui', playlist, undefined, false, (stage, count) => {
+    if (stage === 'matching') progress.push(count);
+  });
+  assert.equal(result.added, 8);
+  assert.equal(result.skipped, 1);
+  assert.deepEqual(publicQueries.sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(privateQueries.sort((a, b) => a - b), [2, 3]);
+  assert.equal(peakPublic, 4);
+  assert.equal(progress.at(-1), 9);
+  assert.deepEqual(progress, [...progress].sort((a, b) => a - b));
+});
+
+test('Soda reuses hits and short-lived misses only for the same account connection', async (t) => {
+  let searchCount = 0;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { service, connect } = await setup(t, (request, body) => {
+    if (request.url?.startsWith('/v1/search?')) {
+      searchCount += 1;
+      const q = new URL(request.url, 'http://localhost').searchParams.get('q') ?? '';
+      if (q.startsWith('歌曲2')) return [];
+      return [{ type: 'track', data: {
+        id: '1', platform: 'soda', name: '歌曲1', artists: [{ name: '歌手' }], duration_ms: 180_000,
+      } }];
+    }
+    const empty = { id: '80', ref: 'soda:80', name: '测试歌单 · 渡口', track_count: 0 };
+    if (request.url === '/v1/playlists') return { playlist_ref: 'soda:80', playlist: empty };
+    if (request.url === '/v1/playlists/soda:80') return { ...empty, extensions: { is_private: true } };
+    assert.equal(request.url, '/v1/playlists/soda:80/tracks');
+    assert.deepEqual(body.refs, ['soda:1']);
+    return { playlist_ref: 'soda:80', item_refs: body.refs, cloud_track_count: 1 };
+  });
+  const playlist = detail();
+  await connect('qishui');
+  const first = await service.push('alice', 'qishui', playlist);
+  assert.equal(searchCount, 3);
+  assert.equal(first.added, 1);
+  assert.equal(first.skipped, 1);
+  assert.deepEqual(await service.push('alice', 'qishui', playlist), first);
+  assert.equal(searchCount, 3);
+
+  await connect('qishui', 'bob');
+  await service.push('bob', 'qishui', playlist);
+  assert.equal(searchCount, 6);
+
+  now += 2 * 60_000 + 1;
+  assert.deepEqual(await service.push('alice', 'qishui', playlist), first);
+  assert.equal(searchCount, 8);
+
+  await service.disconnect('alice', 'qishui');
+  await connect('qishui');
+  await service.push('alice', 'qishui', playlist);
+  assert.equal(searchCount, 11);
+});

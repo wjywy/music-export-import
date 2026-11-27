@@ -7,7 +7,7 @@ import { Loading } from '../components/Loading';
 import { Seo } from '../components/Seo';
 import { useToast } from '../context/ToastContext';
 import { ACCOUNT_QR_TIMEOUT_SECONDS, ApiError, api } from '../lib/api';
-import { detectPlatform, PLATFORM_INFO } from '../lib/platforms';
+import { detectPlatform, PLATFORM_INFO, PLAYLIST_SOURCE_NAMES } from '../lib/platforms';
 import { ROBOTS_NOINDEX } from '../lib/seo';
 import type { AccountQr, AccountQrStatus, ImportJob, Platform } from '../lib/types';
 
@@ -27,7 +27,11 @@ const EXAMPLES: { platform: Platform; url: string }[] = [
     platform: 'apple',
     url: 'https://music.apple.com/cn/playlist/热播金曲-流行/pl.f642b91321c94b8d995689d0651cc2c6',
   },
+  { platform: 'qishui', url: 'https://music.douyin.com/qishui/share/playlist?playlist_id=7434476168507637799' },
+  { platform: 'kugou', url: 'https://www.kugou.com/yy/special/single/5799472.html' },
+  { platform: 'kuwo', url: 'https://www.kuwo.cn/playlist_detail/3523198944' },
 ];
+
 
 export function ImportPage() {
   const toast = useToast();
@@ -224,7 +228,7 @@ export function ImportPage() {
     <div className="page page--narrow">
       <Seo
         title="导入歌单"
-        description="粘贴 QQ 音乐、网易云音乐或 Apple Music 的公开歌单链接，导入后自动匹配并迁移到目标平台。"
+        description={`粘贴来自 ${PLAYLIST_SOURCE_NAMES}的公开歌单链接，导入后可迁移到其他平台。`}
         robots={ROBOTS_NOINDEX}
       />
       <div className="page-head">
@@ -232,7 +236,7 @@ export function ImportPage() {
           <span className="eyebrow">导入</span>
           <h1 className="page-title">粘贴一张歌单。</h1>
           <div className="page-meta">
-            <span>支持 QQ 音乐、网易云音乐和 Apple Music 的公开歌单链接</span>
+            <span>支持 {PLAYLIST_SOURCE_NAMES}的公开歌单链接</span>
           </div>
         </div>
       </div>
@@ -248,21 +252,22 @@ export function ImportPage() {
                 alignItems: 'center',
               }}
             >
-              <span className="field-label">歌单链接</span>
+              <label className="field-label" htmlFor="playlist-link">歌单链接</label>
               {detected ? (
                 <span className="tag">
                   {PLATFORM_INFO[detected].monogram} · {PLATFORM_INFO[detected].name}
                 </span>
               ) : url ? (
-                <span className="tag tag--sand">支持 QQ / 网易云 / Apple</span>
+                <span className="tag tag--sand">未识别平台</span>
               ) : null}
             </div>
             <div className="url-field">
               <input
+                id="playlist-link"
                 className="input"
                 value={url}
                 onChange={(event) => setUrl(event.target.value)}
-                placeholder="粘贴 QQ 音乐、网易云或 Apple Music 歌单链接"
+                placeholder="粘贴歌单链接或分享文案"
                 required
                 inputMode="url"
                 autoComplete="off"

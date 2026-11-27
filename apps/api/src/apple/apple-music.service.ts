@@ -16,6 +16,7 @@ import {
 } from '../playlists/playlists.service';
 import { AppleTokenService } from './apple-token.service';
 import type { ReportPushProgress } from '../common/push-progress';
+import { TransferTracks, type TrackIssue } from '../common/transfer-tracks';
 
 const APPLE_API = 'https://api.music.apple.com';
 const MAX_TRACKS_PER_REQUEST = 100;
@@ -35,11 +36,13 @@ export interface ApplePushResult {
   platform: 'apple';
   playlistId: string;
   name: string;
-  url: string;
+  url: string | null;
   added: number;
   skipped: number;
   failed: number;
   warning?: string | null;
+  unverified?: number;
+  trackIssues?: TrackIssue[];
 }
 
 interface AppleErrorPayload {
@@ -248,19 +251,21 @@ export class AppleMusicService {
         );
       }
 
-      if (this.appleTrackIds(detail).length === 0) {
+      let transfer = this.appleTracks(detail);
+      if (transfer.targets.size === 0) {
         report?.('matching', 0, detail.items.length);
         await this.playlists.match(playlistId, userId, 'apple', undefined, {
           onProgress: (completed, total) => report?.('matching', completed, total),
         });
         detail = await this.playlists.getDetail(playlistId, userId);
+        transfer = this.appleTracks(detail);
       }
 
-      const trackIds = this.appleTrackIds(detail);
+      const trackIds = [...transfer.targets.keys()];
       if (trackIds.length === 0) {
-        throw new BadRequestException(
-          '还没有匹配到 Apple Music 的曲目。请先匹配，或换一张歌单。',
-        );
+        return { platform: 'apple', playlistId: '', name: compactName(detail.title), url: null,
+          added: 0, skipped: detail.items.length, failed: 0,
+          warning: '没有匹配到可写入 Apple Music 的曲目。', ...transfer.details() };
       }
 
       const headers = {
@@ -310,6 +315,7 @@ export class AppleMusicService {
 
       let added = firstChunk.length;
       let failed = 0;
+      let unverified = 0;
       let warning: string | null = null;
       report?.('writing', added, trackIds.length);
 
@@ -323,18 +329,22 @@ export class AppleMusicService {
           libraryPlaylistId,
           chunk,
           headers,
+          transfer,
         );
         added += outcome.added;
         failed += outcome.failed;
+        unverified += outcome.unverified ?? 0;
         report?.('writing', Math.min(trackIds.length, offset + chunk.length), trackIds.length);
         if (outcome.networkFailed) {
           failed += trackIds.length - (offset + chunk.length);
+          transfer.mark(trackIds.slice(offset + chunk.length), 'not_written');
           warning =
             '写入过程中网络中断或被 Apple Music 限流，剩余曲目没有写入。歌单已创建，可稍后重试或到 Apple Music 中手动补歌。';
           break;
         }
         if (outcome.authFailed) {
           failed += trackIds.length - (offset + chunk.length);
+          transfer.mark(trackIds.slice(offset + chunk.length), 'not_written');
           warning =
             'Apple Music 授权在写入过程中失效，剩余曲目没有写入。请重新连接后重试。';
           break;
@@ -349,45 +359,48 @@ export class AppleMusicService {
         added,
         skipped: detail.items.length - trackIds.length,
         failed,
+        ...(unverified ? { unverified } : {}),
         warning,
+        ...transfer.details(),
       };
     } finally {
       this.inFlight.delete(lockKey);
     }
   }
 
-  private appleTrackIds(detail: PlaylistDetail): string[] {
-    const seen = new Set<string>();
-    const ids: string[] = [];
+  private appleTracks(detail: PlaylistDetail): TransferTracks {
+    const transfer = new TransferTracks();
     for (const item of detail.items) {
       const match = item.matches.find(
         (entry) => entry.platform === 'apple' && entry.status === 'matched',
       );
       const id = match?.remoteId?.trim();
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      ids.push(id);
+      transfer.add(item, id);
     }
-    return ids;
+    return transfer;
   }
 
   private async addChunkResilient(
     playlistId: string,
     chunk: string[],
     headers: Record<string, string>,
+    transfer: TransferTracks,
   ): Promise<{
     added: number;
     failed: number;
     authFailed: boolean;
     networkFailed: boolean;
+    unverified?: number;
   }> {
     let response: Response;
     try {
       response = await this.postTracks(playlistId, chunk, headers);
     } catch {
+      transfer.mark(chunk, 'unverified');
       return {
         added: 0,
-        failed: chunk.length,
+        failed: 0,
+        unverified: chunk.length,
         authFailed: false,
         networkFailed: true,
       };
@@ -396,6 +409,7 @@ export class AppleMusicService {
       return { added: chunk.length, failed: 0, authFailed: false, networkFailed: false };
     }
     if (response.status === 401 || response.status === 403) {
+      transfer.mark(chunk, 'write_failed');
       return {
         added: 0,
         failed: chunk.length,
@@ -404,6 +418,7 @@ export class AppleMusicService {
       };
     }
     if (response.status === 429) {
+      transfer.mark(chunk, 'write_failed');
       return {
         added: 0,
         failed: chunk.length,
@@ -414,12 +429,14 @@ export class AppleMusicService {
 
     let added = 0;
     let failed = 0;
+    let unverified = 0;
     for (let index = 0; index < chunk.length; index += 1) {
       let one: Response;
       try {
         one = await this.postTracks(playlistId, [chunk[index]], headers);
       } catch {
-        failed += 1;
+        unverified += 1;
+        transfer.mark([chunk[index]], 'unverified');
         continue;
       }
       if (one.ok) {
@@ -427,17 +444,20 @@ export class AppleMusicService {
         continue;
       }
       failed += 1;
+      transfer.mark([chunk[index]], 'write_failed');
       if (one.status === 401 || one.status === 403) {
         failed += chunk.length - index - 1;
+        transfer.mark(chunk.slice(index + 1), 'not_written');
         return {
           added,
           failed,
+          unverified,
           authFailed: true,
           networkFailed: false,
         };
       }
     }
-    return { added, failed, authFailed: false, networkFailed: false };
+    return { added, failed, unverified, authFailed: false, networkFailed: false };
   }
 
   private postTracks(

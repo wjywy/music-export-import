@@ -46,7 +46,11 @@ export async function respondToPush<T>(
     const result = await work(report);
     const unverified = result && typeof result === 'object' && 'unverified' in result &&
       typeof result.unverified === 'number' && result.unverified > 0;
-    if (!unverified) report('done', 1, 1);
+    const incomplete = result && typeof result === 'object' && (
+      ('failed' in result && typeof result.failed === 'number' && result.failed > 0) ||
+      ('playlistId' in result && result.playlistId === '')
+    );
+    if (!unverified && !incomplete) report('done', 1, 1);
     send({ type: 'result', result });
   } catch (error) {
     let status = 500, message = '服务器出了点问题，请稍后重试。';

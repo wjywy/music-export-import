@@ -8,9 +8,14 @@ import {
   AccountQr,
   AccountQrStatus,
   AccountStatus,
+  isAccountPlatform,
+  usesTuneWeave,
 } from './account.types';
 import { NeteaseAccountService } from './netease-account.service';
 import { QqAccountService } from './qq-account.service';
+import { KugouAccountService } from './kugou-account.service';
+import { TuneWeaveAccountService } from './tuneweave-account.service';
+import { kugouTrackKey, kugouKeyFromUrl } from '../platforms/kugou-track-key';
 import { neteaseIdFromUrl, qqMidFromUrl } from './account.utils';
 
 @Injectable()
@@ -20,32 +25,45 @@ export class AccountsService {
     private readonly netease: NeteaseAccountService,
     private readonly qq: QqAccountService,
     private readonly playlists: PlaylistsService,
+    private readonly kugou: KugouAccountService,
+    private readonly tuneweave: TuneWeaveAccountService,
   ) {}
 
   async status(userId: string): Promise<{ accounts: AccountStatus[] }> {
-    const [netease, qq] = await Promise.all([
+    const accounts = await Promise.all([
       this.netease.status(userId),
       this.qq.status(userId),
+      this.kugou.status(userId),
+      this.tuneweave.status(userId, 'qishui'),
+      this.tuneweave.status(userId, 'kuwo'),
     ]);
-    return { accounts: [netease, qq] };
+    return { accounts };
   }
 
-  startQr(platform: AccountPlatform, userId: string): Promise<AccountQr> {
+  async startQr(platform: AccountPlatform, userId: string): Promise<AccountQr> {
+    if (platform === 'qishui') return this.tuneweave.startQr(userId);
+    if (platform === 'kuwo') throw new BadRequestException('请用短信验证码连接酷我音乐。');
     if (platform === 'netease') return this.netease.startQr(userId);
+    if (platform === 'kugou') return this.kugou.startQr(userId);
     return this.qq.startQr();
   }
 
-  checkQr(
+  async checkQr(
     userId: string,
     platform: AccountPlatform,
     key: string,
   ): Promise<AccountQrStatus> {
+    if (platform === 'qishui') return this.tuneweave.checkQr(userId, key);
+    if (platform === 'kuwo') throw new BadRequestException('请用短信验证码连接酷我音乐。');
     if (platform === 'netease') return this.netease.checkQr(userId, key);
+    if (platform === 'kugou') return this.kugou.checkQr(userId, key);
     return this.qq.checkQr(userId, key);
   }
 
   disconnect(userId: string, platform: AccountPlatform): Promise<{ ok: true }> {
+    if (usesTuneWeave(platform)) return this.tuneweave.disconnect(userId, platform);
     if (platform === 'netease') return this.netease.disconnect(userId);
+    if (platform === 'kugou') return this.kugou.disconnect(userId);
     return this.qq.disconnect(userId);
   }
 
@@ -57,7 +75,8 @@ export class AccountsService {
     if (platform === 'netease') {
       return this.netease.connectWithCookie(userId, cookie);
     }
-    throw new BadRequestException('QQ 音乐还不支持粘贴 Cookie，请用扫码登录。');
+    if (platform === 'kuwo') throw new BadRequestException('请用短信验证码连接酷我音乐。');
+    throw new BadRequestException('请使用扫码连接这个平台。');
   }
 
   async push(
@@ -66,9 +85,14 @@ export class AccountsService {
     platform: AccountPlatform,
     name?: string,
     report?: ReportPushProgress,
+    confirmPublic = false,
+    resumeEmpty = false,
   ): Promise<AccountPushResult> {
-    if (platform !== 'netease' && platform !== 'qq') {
-      throw new BadRequestException('目前只支持写入网易云音乐和 QQ 音乐。');
+    if (!isAccountPlatform(platform)) {
+      throw new BadRequestException('请选择支持账号写入的目标平台。');
+    }
+    if (resumeEmpty && platform !== 'qishui') {
+      throw new BadRequestException('续写同名空歌单仅适用于汽水音乐。');
     }
     const lock = `${userId}:${playlistId}:${platform}`;
     if (this.inFlight.has(lock)) throw new ConflictException('这张歌单正在写入，请等待当前迁移完成。');
@@ -78,21 +102,25 @@ export class AccountsService {
       if (detail.items.length === 0) {
         throw new BadRequestException('这张歌单还没有曲目，无法写入。');
       }
+      if (usesTuneWeave(platform)) {
+        return await this.tuneweave.push(userId, platform, detail, name, confirmPublic, report, resumeEmpty);
+      }
+      const kugou = platform === 'kugou' ? this.kugou : undefined;
+      if (kugou) await kugou.requireSession(userId);
 
-      const usableMatchId = (value: string | null): boolean =>
-        platform === 'netease'
-          ? Boolean(value && /^\d+$/.test(value) && Number(value) > 0)
-          : Boolean(value && value !== '0');
+      const usableMatchId = (value: string | null): boolean => {
+        if (platform === 'netease') return Boolean(value && /^\d+$/.test(value) && Number(value) > 0);
+        if (platform === 'kugou') return Boolean(kugouTrackKey(value));
+        return Boolean(value && value !== '0');
+      };
       const ready = (item: typeof detail.items[number]): boolean => {
         const match = item.matches.find(
           (entry) => entry.platform === platform && entry.status === 'matched',
         );
         if (usableMatchId(match?.remoteId ?? null)) return true;
         if (item.sourcePlatform === platform) {
-          const sourceId =
-            platform === 'netease'
-              ? neteaseIdFromUrl(item.sourceUrl)
-              : qqMidFromUrl(item.sourceUrl);
+          const sourceId = platform === 'netease' ? neteaseIdFromUrl(item.sourceUrl)
+            : platform === 'kugou' ? kugouKeyFromUrl(item.sourceUrl) : qqMidFromUrl(item.sourceUrl);
           if (usableMatchId(sourceId)) return true;
         }
         return false;
@@ -115,10 +143,16 @@ export class AccountsService {
 
       const result = platform === 'netease'
         ? await this.netease.push(userId, detail, name, report)
-        : await this.qq.push(userId, detail, name, report);
+        : kugou ? await kugou.push(userId, detail, name, report) : await this.qq.push(userId, detail, name, report);
       const pendingIds = new Set(pendingItems.map((item) => item.id));
-      const retryable = detail.items.filter((item) => pendingIds.has(item.id) && pending(item)).length;
-      if (retryable) result.warning = `${result.warning ?? ''}${retryable} 首曲目查询暂时失败，已跳过，可稍后重新匹配。`;
+      const retryable = detail.items.filter((item) => pendingIds.has(item.id) && pending(item));
+      if (retryable.length) {
+        result.warning = `${result.warning ?? ''}${retryable.length} 首曲目查询暂时失败，已跳过，可稍后重新匹配。`;
+        const positions = new Set(retryable.map((item) => item.position));
+        for (const issue of result.trackIssues ?? []) {
+          if (issue.reason === 'unmatched' && positions.has(issue.position)) issue.reason = 'match_error';
+        }
+      }
       return result;
     } finally {
       this.inFlight.delete(lock);

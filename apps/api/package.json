@@ -33,6 +33,7 @@
     "class-validator": "^0.14.2",
     "dotenv": "^17.4.1",
     "express": "^5.2.1",
+    "kugoumusicapi": "github:MakcRe/KuGouMusicApi#786fe07514b99158d19b24f7f5cea11977a1db67",
     "mysql2": "^3.14.5",
     "playwright-core": "1.64.1",
     "qrcode": "^1.5.4",

@@ -105,7 +105,7 @@ export function scoreCandidate(
   const artist = artistScore(item.artist, hit.artist);
   const duration = durationScore(item.durationMs, hit.durationMs);
 
-  if (platform === 'apple') {
+  if (platform === 'apple' || platform === 'kugou' || platform === 'qishui' || platform === 'kuwo') {
     if (
       item.durationMs &&
       hit.durationMs &&

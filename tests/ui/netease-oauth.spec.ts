@@ -53,7 +53,7 @@ test('NetEase import keeps the QR retryable after a transient polling failure', 
       : route.fulfill({ json: { status: 'waiting' } });
   });
   await page.goto('/app/import');
-  await page.getByPlaceholder('粘贴 QQ 音乐、网易云或 Apple Music 歌单链接').fill('https://music.163.com/playlist?id=123');
+  await page.getByLabel('歌单链接', { exact: true }).fill('https://music.163.com/playlist?id=123');
   await page.getByRole('button', { name: '读取歌单', exact: true }).click();
   await expect(page.getByText('检查登录状态暂时失败，正在重试…')).toBeVisible();
   await expect(page.getByRole('link', { name: '保存二维码' })).toBeVisible();

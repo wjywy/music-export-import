@@ -5,11 +5,12 @@ const labels: Record<Progress['stage'], string> = {
   creating: '正在创建歌单', writing: '正在写入歌曲', verifying: '正在核对歌单', done: '迁移处理完成',
 };
 
-export function PushProgress({ progress, failed = false, awaitingVerification = false }:
-  { progress: Progress; failed?: boolean; awaitingVerification?: boolean }) {
+export function PushProgress({ progress, failed = false, partial = false, awaitingVerification = false }:
+  { progress: Progress; failed?: boolean; partial?: boolean; awaitingVerification?: boolean }) {
   const percent = Math.min(100, Math.max(0, progress.percent));
   const countable = ['matching', 'resolving', 'writing', 'verifying'].includes(progress.stage);
-  const label = awaitingVerification ? '已提交，待核对' : failed ? '迁移未完成' : labels[progress.stage];
+  const label = awaitingVerification ? '已提交，待核对' : failed ? '迁移未完成'
+    : partial ? '部分歌曲已写入' : labels[progress.stage];
   const count = countable && progress.total > 0 && !awaitingVerification ? `${progress.completed} / ${progress.total} 首` : '';
   return (
     <div className={`push-progress${failed ? ' push-progress--failed' : ''}`}>

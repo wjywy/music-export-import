@@ -5,8 +5,11 @@ import { NeteaseQrImage } from './NeteaseQrImage';
 import { Dialog } from './Dialog';
 import { Loading } from './Loading';
 import { PushProgress } from './PushProgress';
+import { TransferTrackIssues } from './TransferTrackIssues';
+import { QishuiQrVerification } from './QishuiQrVerification';
 import { useToast } from '../context/ToastContext';
 import { ACCOUNT_QR_TIMEOUT_SECONDS, ApiError, api } from '../lib/api';
+import { platformName } from '../lib/platforms';
 import {
   authorizeAppleMusic,
   preloadAppleMusic,
@@ -18,7 +21,9 @@ import type {
   Platform,
   PushResult,
   PushProgress as Progress,
+  QishuiVerificationAction,
   Track,
+  TrackIssue,
   TransferTarget,
 } from '../lib/types';
 
@@ -26,6 +31,9 @@ const TARGETS: { value: TransferTarget; label: string; monogram: string }[] = [
   { value: 'qq', label: 'QQ 音乐', monogram: 'Q' },
   { value: 'netease', label: '网易云音乐', monogram: '网' },
   { value: 'apple', label: 'Apple Music', monogram: 'A' },
+  { value: 'kugou', label: '酷狗音乐', monogram: '酷' },
+  { value: 'qishui', label: '汽水音乐', monogram: '汽' },
+  { value: 'kuwo', label: '酷我音乐', monogram: '我' },
 ];
 
 
@@ -112,16 +120,25 @@ export function TransferDialog({
   const [qr, setQr] = useState<AccountQr | null>(null);
   const [qrState, setQrState] = useState<AccountQrStatus['status'] | 'idle' | 'generating'>('idle');
   const qrRequest = useRef(0);
+  const [qrVerification, setQrVerification] = useState<AccountQrStatus['verification']>();
+  const [verificationBusy, setVerificationBusy] = useState(false);
+  const [resendAt, setResendAt] = useState(0);
   const [oauthBusy, setOAuthBusy] = useState(false);
   const [accountError, setAccountError] = useState<string | null>(null);
   const [cookieOpen, setCookieOpen] = useState(false);
   const [cookieInput, setCookieInput] = useState('');
   const [cookieBusy, setCookieBusy] = useState(false);
   const [cookieError, setCookieError] = useState<string | null>(null);
+  const [smsPhone, setSmsPhone] = useState('');
+  const [smsCode, setSmsCode] = useState('');
+  const [smsKey, setSmsKey] = useState<string | null>(null);
+  const [smsBusy, setSmsBusy] = useState(false);
+  const [allowAccountCreation, setAllowAccountCreation] = useState(false);
+  const [confirmPublic, setConfirmPublic] = useState(false);
   const [pushing, setPushing] = useState(false);
   const [pushProgress, setPushProgress] = useState<Progress | null>(null);
   const pushRequest = useRef<AbortController | null>(null);
-  const pendingReviews = useRef(new Map<string, { result: PushResult; progress: Progress }>());
+  const transferResults = useRef(new Map<string, { result: PushResult; progress: Progress }>());
   const [matching, setMatching] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [appleConnecting, setAppleConnecting] = useState(false);
@@ -131,9 +148,10 @@ export function TransferDialog({
   const [linkError, setLinkError] = useState<string | null>(null);
 
   const isApple = target === 'apple';
+  const isTuneWeaveTarget = target === 'qishui' || target === 'kuwo';
 
   useEffect(() => {
-    if (!open || disconnecting || pushRequest.current || pendingReviews.current.has(`${playlistId}:${target}`)) return;
+    if (!open || disconnecting || pushRequest.current || transferResults.current.has(`${playlistId}:${target}`)) return;
     setTarget(sourcePlatform === 'qq' ? 'netease' : 'qq');
   }, [open, sourcePlatform]);
 
@@ -141,11 +159,19 @@ export function TransferDialog({
     if (pushRequest.current) return;
     setQr(null);
     setQrState('idle');
+    setQrVerification(undefined);
+    setVerificationBusy(false);
     setAccountError(null);
     setCookieOpen(false);
     setCookieInput('');
     setCookieError(null);
-    const pending = pendingReviews.current.get(`${playlistId}:${target}`);
+    setSmsPhone('');
+    setSmsCode('');
+    setSmsKey(null);
+    setSmsBusy(false);
+    setAllowAccountCreation(false);
+    setConfirmPublic(false);
+    const pending = transferResults.current.get(`${playlistId}:${target}`);
     setPushResult(pending?.result ?? null);
     setPushProgress(pending?.progress ?? null);
     setMatching(false);
@@ -216,10 +242,11 @@ export function TransferDialog({
   }
 
   async function connect() {
-    if (isApple || qrState === 'generating') return;
+    if (isApple || target === 'kuwo' || qrState === 'generating') return;
     const request = ++qrRequest.current;
     setAccountError(null);
     setQr(null);
+    setQrVerification(undefined);
     setQrState('generating');
     try {
       const nextQr = await api.startAccountQr(target);
@@ -230,6 +257,73 @@ export function TransferDialog({
       if (request !== qrRequest.current) return;
       setQrState('idle');
       setAccountError(error instanceof Error ? error.message : '生成二维码失败。');
+    }
+  }
+
+  async function verifyQishui(action: QishuiVerificationAction) {
+    if (!qr || target !== 'qishui' || verificationBusy) return;
+    const request = qrRequest.current;
+    setVerificationBusy(true);
+    setAccountError(null);
+    try {
+      const next = await api.verifyQishuiQr(qr.key, action);
+      if (request !== qrRequest.current) return;
+      setQrVerification(next.verification);
+      setResendAt(Date.now() + (next.verification?.resendAfterSeconds ?? 0) * 1_000);
+      setQrState(next.status);
+      if (next.status === 'authorized') {
+        setQr(null);
+        await queryClient.invalidateQueries({ queryKey: ['accounts'] });
+        if (request === qrRequest.current) toast('汽水音乐已连接。');
+      } else if (next.status === 'expired' || next.status === 'failed') {
+        setAccountError(next.message ?? '这次汽水登录已结束，请重新扫码。');
+      }
+    } catch (error) {
+      if (request === qrRequest.current) {
+        setAccountError(error instanceof Error ? error.message : '汽水短信验证暂时失败，请重试。');
+      }
+    } finally {
+      if (request === qrRequest.current) setVerificationBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!open || !qr || !qrVerification || verificationBusy) return;
+    const timer = window.setTimeout(() => {
+      setQrVerification(undefined);
+      setQrState('expired');
+      setAccountError('这次汽水登录已超时，请重新扫码。');
+    }, Math.max(0, Date.parse(qr.expiresAt) - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [open, qr, qrVerification, verificationBusy]);
+
+  async function connectKuwo() {
+    if (smsBusy || target !== 'kuwo') return;
+    const request = ++qrRequest.current;
+    setAccountError(null);
+    setSmsBusy(true);
+    try {
+      if (!smsKey) {
+        const result = await api.startKuwoSms(smsPhone, allowAccountCreation);
+        if (request === qrRequest.current) setSmsKey(result.key);
+      } else {
+        await api.verifyKuwoSms(smsKey, smsCode);
+        await queryClient.invalidateQueries({ queryKey: ['accounts'] });
+        if (request !== qrRequest.current) return;
+        setSmsPhone('');
+        setSmsCode('');
+        setSmsKey(null);
+        toast('酷我音乐已连接。');
+      }
+    } catch (error) {
+      if (request !== qrRequest.current) return;
+      if (smsKey) {
+        setSmsKey(null);
+        setSmsCode('');
+      }
+      setAccountError(error instanceof Error ? error.message : '酷我音乐连接失败。');
+    } finally {
+      if (request === qrRequest.current) setSmsBusy(false);
     }
   }
 
@@ -292,7 +386,8 @@ export function TransferDialog({
     if (matching || disconnecting || pushRequest.current) return;
     setMatching(true);
     setAccountError(null);
-    if (!pendingReviews.current.has(`${playlistId}:${target}`)) {
+    if (!transferResults.current.get(`${playlistId}:${target}`)?.result.unverified) {
+      transferResults.current.delete(`${playlistId}:${target}`);
       setPushResult(null);
       setPushProgress(null);
     }
@@ -330,9 +425,11 @@ export function TransferDialog({
     }
   }
 
-  async function pushNow() {
+  async function pushNow(resumeEmpty = false) {
     const reviewKey = `${playlistId}:${target}`;
-    if (disconnecting || pushRequest.current || pendingReviews.current.has(reviewKey)) return;
+    if (disconnecting || pushRequest.current || transferResults.current.get(reviewKey)?.result.unverified ||
+      (target === 'kuwo' && !confirmPublic)) return;
+    transferResults.current.delete(reviewKey);
     const request = new AbortController();
     pushRequest.current = request;
     setPushing(true);
@@ -345,22 +442,28 @@ export function TransferDialog({
       const result: PushResult =
         target === 'apple'
           ? await api.applePushPlaylist(playlistId, onProgress, request.signal)
-          : await api.pushPlaylist(playlistId, target, onProgress, request.signal);
-      if (result.unverified) pendingReviews.current.set(reviewKey, { result, progress: latestProgress });
+          : await api.pushPlaylist(playlistId, target, onProgress, request.signal, {
+              confirmPublic: target === 'kuwo' ? confirmPublic : undefined,
+              resumeEmpty: resumeEmpty || undefined,
+            });
+      transferResults.current.set(reviewKey, { result, progress: latestProgress });
       setPushResult(result);
       await queryClient.invalidateQueries({ queryKey: ['playlist', playlistId] });
       toast(
-        result.unverified
+        !result.playlistId
+          ? result.warning ?? '没有可写入的曲目。'
+          : result.unverified
           ? `已提交 ${result.added + result.unverified} 首，请打开目标歌单核对。`
           : result.failed > 0
           ? `写入 ${result.added} 首，失败 ${result.failed} 首。`
           : `已写入 ${result.added} 首。`,
-        result.failed > 0 ? 'error' : 'default',
+        result.failed > 0 || !result.playlistId ? 'error' : 'default',
       );
     } catch (error) {
       if (request.signal.aborted) return;
       setAccountError(error instanceof Error ? error.message : '写入失败，请重试。');
     } finally {
+      if (isTuneWeaveTarget) void queryClient.invalidateQueries({ queryKey: ['accounts'] });
       pushRequest.current = null;
       setPushing(false);
     }
@@ -380,10 +483,11 @@ export function TransferDialog({
         await queryClient.invalidateQueries({ queryKey: ['accounts'] });
         toast('已断开账号。');
       }
-      pendingReviews.current.delete(`${playlistId}:${target}`);
+      transferResults.current.delete(`${playlistId}:${target}`);
       setPushResult(null);
       setPushProgress(null);
       setQr(null);
+      setConfirmPublic(false);
     } catch (error) {
       setAccountError(error instanceof Error ? error.message : '断开失败。');
     } finally {
@@ -391,12 +495,15 @@ export function TransferDialog({
     }
   }
 
+  const qrEnded = qrState === 'expired' || qrState === 'failed';
+  const qrPollingPaused = Boolean(qrVerification) || qrEnded;
   useEffect(() => {
-    if (!open || !qr || isApple) return;
+    if (!open || !qr || isApple || qrPollingPaused) return;
     let cancelled = false;
     let timer: number | undefined;
     let checking = false;
     let finished = false;
+    let failures = 0;
 
     const tick = async () => {
       if (checking || cancelled || finished) return;
@@ -405,19 +512,28 @@ export function TransferDialog({
       try {
         const status = await api.checkAccountQr(target, qr.key);
         if (cancelled) return;
+        failures = 0;
         setAccountError(null);
         if (status.status === 'authorized') {
           finished = true;
           setQr(null);
           setQrState('authorized');
           await queryClient.invalidateQueries({ queryKey: ['accounts'] });
-          void pushNow();
+          if (target === 'kugou' || target === 'qishui') toast(`${platformName(target)}已连接。`);
+          else void pushNow();
           return;
         }
-        if (status.status === 'expired') {
+        if (status.status === 'expired' || status.status === 'failed') {
           finished = true;
-          setQrState('expired');
-          setAccountError(status.message ?? '二维码已过期。');
+          setQrState(status.status);
+          setAccountError(status.message ?? (status.status === 'expired' ? '二维码已过期。' : '这次扫码未能完成。'));
+          return;
+        }
+        if (status.status === 'verification_required' && status.verification) {
+          finished = true;
+          setQrVerification(status.verification);
+          setResendAt(Date.now() + (status.verification.resendAfterSeconds ?? 0) * 1_000);
+          setQrState(status.status);
           return;
         }
         setQrState(status.status);
@@ -437,9 +553,14 @@ export function TransferDialog({
           setAccountError('二维码已过期，请重新生成。');
           return;
         }
-        setAccountError(
-          '检查登录状态暂时失败，正在重试…',
-        );
+        if (target === 'kugou' && ++failures >= 3) {
+          finished = true;
+          setQrState('failed');
+          setAccountError(error instanceof Error ? error.message : '酷狗登录查询暂时无法完成。');
+          return;
+        }
+        setAccountError(target === 'kugou' ? '酷狗登录状态暂时无法查询，正在重试…'
+          : '检查登录状态暂时失败，正在重试…');
         timer = window.setTimeout(tick, 3000);
       } finally {
         checking = false;
@@ -457,18 +578,20 @@ export function TransferDialog({
       window.removeEventListener('pageshow', onReturn);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, qr, target, isApple]);
+  }, [open, qr, target, isApple, qrPollingPaused]);
 
   const data = playlist.data;
-  const targetName =
-    target === 'qq' ? 'QQ 音乐' : target === 'netease' ? '网易云音乐' : 'Apple Music';
+  const targetName = platformName(target);
   const total = data?.itemCount ?? 0;
   const matched = data?.matches[target] ?? 0;
   const unchecked = data?.items.filter((item) => item.sourcePlatform !== target &&
     !item.matches.some((entry) => entry.platform === target)).length ?? 0;
   const needsMatch = unchecked > 0;
-  const missing = data?.items.filter((item) => item.sourcePlatform !== target &&
-    item.matches.some((entry) => entry.platform === target && entry.status === 'missing')).length ?? 0;
+  const matchIssues: TrackIssue[] = data?.items
+    .filter((item) => item.sourcePlatform !== target &&
+      item.matches.some((entry) => entry.platform === target && entry.status === 'missing'))
+    .map(({ title, artist, position }) => ({ title, artist, position, reason: 'unmatched' })) ?? [];
+  const missing = matchIssues.length;
   const availableTargets =
     sourcePlatform === 'apple'
       ? TARGETS.filter((entry) => entry.value !== 'apple')
@@ -476,10 +599,10 @@ export function TransferDialog({
   const appleConfigured = Boolean(appleConfig.data?.configured);
   const appleAuthorized = Boolean(appleConfigured && appleConfig.data?.authorized);
   const appleOverLimit = isApple && total > 500;
-  const scanHint =
-    target === 'qq'
-      ? '打开手机 QQ 扫一扫，确认登录。'
-      : '打开网易云音乐 App 扫一扫，确认登录。';
+  const scanHint = target === 'qq' ? '打开手机 QQ 扫一扫，确认登录。'
+    : target === 'kugou' ? '打开酷狗音乐 App 扫一扫，确认登录。'
+    : target === 'qishui' ? '用汽水音乐或抖音 App 扫码，按提示确认登录。'
+    : '打开网易云音乐 App 扫一扫，确认登录。';
   const canPushApple =
     appleAuthorized && matched > 0 && !pushing && !matching && !disconnecting && !appleOverLimit;
 
@@ -488,7 +611,7 @@ export function TransferDialog({
       open={open}
       wide
       title="迁移这张歌单"
-      subtitle="已有匹配会直接沿用，扫码或授权后写进你的账号。"
+      subtitle="连接目标账号后，渡口会匹配歌曲并新建歌单。"
       onClose={onClose}
       footer={
         <button type="button" className="btn btn-primary btn-sm" onClick={onClose}>
@@ -503,7 +626,7 @@ export function TransferDialog({
             type="button"
             className="segment-btn"
             aria-pressed={target === entry.value}
-            disabled={pushing || matching || disconnecting}
+            disabled={pushing || matching || disconnecting || smsBusy}
             onClick={() => setTarget(entry.value)}
           >
             <span className="monogram">{entry.monogram}</span>
@@ -524,8 +647,8 @@ export function TransferDialog({
         <>
           <div className="transfer-summary">
             <span>{total} 首</span>
-            <span>已匹配 {matched}</span>
-            {isApple ? (
+            {!isTuneWeaveTarget ? <span>已匹配 {matched}</span> : null}
+            {isTuneWeaveTarget ? <span>迁移时自动匹配</span> : isApple ? (
               <span>
                 {appleConfigured
                   ? matched > 0 ? '沿用已有匹配' : '请先匹配'
@@ -534,7 +657,7 @@ export function TransferDialog({
             ) : needsMatch ? (
               <span>仅补查 {unchecked} 首新曲目</span>
             ) : <span>沿用已有匹配</span>}
-            {missing > 0 && (!isApple || appleConfigured) ? <span>{missing} 首未匹配，将跳过</span> : null}
+            {missing > 0 && !isTuneWeaveTarget && (!isApple || appleConfigured) ? <span>{missing} 首未匹配，将跳过</span> : null}
           </div>
 
           {isApple ? (
@@ -773,16 +896,34 @@ export function TransferDialog({
                 </span>
               </div>
 
-              {account?.connected ? (
+              {isTuneWeaveTarget && accounts.isLoading ? (
+                <Loading label="正在检查账号连接…" />
+              ) : isTuneWeaveTarget && accounts.isError ? (
+                <div className="form-error">无法读取账号状态，请重新打开迁移面板。</div>
+              ) : isTuneWeaveTarget && account?.available !== true ? (
+                <>
+                  <p className="field-hint">{targetName}账号写入暂未启用。</p>
+                  {account?.connected ? <button type="button" className="btn btn-quiet btn-sm" onClick={() => void disconnect()} disabled={disconnecting}>断开账号</button> : null}
+                </>
+              ) : account?.connected ? (
                 <>
                   <p className="field-hint">
-                    会在你的{targetName}账号里新建一张「{title} · 渡口」歌单，不改动已有歌单。
+                    {isTuneWeaveTarget ? `渡口会在你的${targetName}账号里创建以「渡口」结尾的歌单。`
+                      : `会在你的${targetName}账号里新建一张「${title} · 渡口」歌单，不改动已有歌单。`}
                   </p>
+                  {target === 'kuwo' ? (
+                    <label className="field-hint">
+                      <input type="checkbox" checked={confirmPublic} disabled={pushing}
+                        onChange={(event) => setConfirmPublic(event.target.checked)} />
+                      {' '}酷我当前只支持公开创建。我同意这张新歌单在酷我音乐公开显示。
+                    </label>
+                  ) : null}
                   <div className="panel-actions">
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      disabled={pushing || matching || disconnecting || Boolean(pushResult?.unverified)}
+                      disabled={pushing || matching || disconnecting || Boolean(pushResult?.unverified) ||
+                        (target === 'kuwo' && !confirmPublic)}
                       onClick={() => void pushNow()}
                     >
                       {pushing
@@ -791,14 +932,19 @@ export function TransferDialog({
                           : '正在写入…'
                         : pushResult?.unverified ? '已提交，请先核对' : `一键迁移（${total} 首）`}
                     </button>
-                    <button
+                    {target === 'qishui' ? (
+                      <button type="button" className="btn btn-quiet btn-sm"
+                        disabled={pushing || disconnecting || Boolean(pushResult?.unverified)}
+                        onClick={() => void pushNow(true)}>继续写入同名空歌单</button>
+                    ) : null}
+                    {!isTuneWeaveTarget ? <button
                       type="button"
                       className="btn btn-quiet btn-sm"
                       disabled={pushing || matching || disconnecting}
                       onClick={() => void matchTarget()}
                     >
                       {matching ? '正在匹配…' : '重新匹配'}
-                    </button>
+                    </button> : null}
                     <button
                       type="button"
                       className="btn btn-quiet btn-sm"
@@ -810,6 +956,38 @@ export function TransferDialog({
                   </div>
                   {matching ? <Loading label="正在重新匹配歌曲…" /> : null}
                 </>
+              ) : target === 'kuwo' ? (
+                <form className="auth-form" onSubmit={(event) => { event.preventDefault(); void connectKuwo(); }}>
+                  <p className="field-hint">用酷我发送的短信验证码连接。授权信息加密保存，可随时断开。</p>
+                  {smsKey ? (
+                    <label className="field">
+                      <span className="field-label">短信验证码</span>
+                      <input className="input" inputMode="numeric" autoComplete="one-time-code" value={smsCode}
+                        maxLength={5} onChange={(event) => setSmsCode(event.target.value.replace(/\D/g, ''))} />
+                    </label>
+                  ) : (
+                    <>
+                      <label className="field">
+                        <span className="field-label">酷我账号手机号</span>
+                        <input className="input" type="tel" inputMode="numeric" autoComplete="tel-national" value={smsPhone}
+                          maxLength={11} onChange={(event) => setSmsPhone(event.target.value.replace(/\D/g, ''))} />
+                      </label>
+                      <label className="field-hint">
+                        <input type="checkbox" checked={allowAccountCreation} disabled={smsBusy}
+                          onChange={(event) => setAllowAccountCreation(event.target.checked)} />
+                        {' '}若此号码尚未注册，我同意由酷我音乐创建账号。
+                      </label>
+                    </>
+                  )}
+                  <div className="panel-actions">
+                    <button type="submit" className="btn btn-primary btn-sm"
+                      disabled={smsBusy || (smsKey ? smsCode.length !== 5 : !allowAccountCreation || !/^1\d{10}$/.test(smsPhone))}>
+                      {smsBusy ? '正在处理…' : smsKey ? '验证码登录' : '发送短信验证码'}
+                    </button>
+                    {smsKey ? <button type="button" className="btn btn-quiet btn-sm" disabled={smsBusy}
+                      onClick={() => { setSmsKey(null); setSmsCode(''); setAccountError(null); }}>重新获取验证码</button> : null}
+                  </div>
+                </form>
               ) : (
                 <>
                   <p className="field-hint">
@@ -846,8 +1024,11 @@ export function TransferDialog({
 
               {qrState === 'generating' ? (
                 <div className="account-qr">
-                  <Loading label={`正在生成二维码，最多等待 ${ACCOUNT_QR_TIMEOUT_SECONDS} 秒`} />
+                  <Loading label={`正在生成二维码，最多等待 ${target === 'qishui' ? 55 : ACCOUNT_QR_TIMEOUT_SECONDS} 秒`} />
                 </div>
+              ) : qrVerification ? (
+                <QishuiQrVerification verification={qrVerification} resendAt={resendAt}
+                  busy={verificationBusy} onVerify={(action) => void verifyQishui(action)} />
               ) : qr ? (
                 <div className="account-qr">
                   {target === 'netease'
@@ -856,16 +1037,14 @@ export function TransferDialog({
                   <p>
                     {qrState === 'scanned'
                       ? '已扫码，请在手机上确认。'
-                      : qrState === 'expired'
-                        ? '二维码已过期。'
-                        : scanHint}
+                      : qrState === 'failed' ? '这次扫码未能完成。'
+                        : qrState === 'expired' ? '二维码已过期。' : scanHint}
                   </p>
-                  {qrState === 'expired' ? (
+                  {qrEnded ? (
                     <>
-                      <p>
-                        请查看手机上的具体提示。若显示「设备环境异常」，可稍后重试，
-                        或使用已登录的 Cookie 连接。
-                      </p>
+                      <p>{target === 'netease'
+                        ? '请查看手机上的提示。若显示设备环境异常，可稍后重试或用 Cookie 连接。'
+                        : '请查看手机上的登录提示，再生成新的二维码。'}</p>
                       <div className="panel-actions">
                         <button
                           type="button"
@@ -935,7 +1114,9 @@ export function TransferDialog({
             </section>
           )}
 
-          {pushProgress ? <PushProgress progress={pushProgress} failed={!pushResult && Boolean(accountError)}
+          {pushProgress ? <PushProgress progress={pushProgress} failed={pushResult
+            ? pushResult.added === 0 && (pushResult.failed > 0 || !pushResult.playlistId)
+            : Boolean(accountError)} partial={Boolean(pushResult?.added && pushResult.failed)}
             awaitingVerification={Boolean(pushResult?.unverified)} /> : null}
 
           {pushResult ? (
@@ -949,14 +1130,18 @@ export function TransferDialog({
               {pushResult.warning ? (
                 <p className="field-hint">{pushResult.warning}</p>
               ) : null}
-              <a href={pushResult.url} target="_blank" rel="noreferrer">
-                打开「{pushResult.name}」
-                <ArrowUpRight size={12} />
-              </a>
+              {pushResult.url ? (
+                <a href={pushResult.url} target="_blank" rel="noreferrer">
+                  打开「{pushResult.name}」
+                  <ArrowUpRight size={12} />
+                </a>
+              ) : pushResult.playlistId ? <p>在{targetName}的「我创建的歌单」中查看「{pushResult.name}」。</p> : null}
+              <TransferTrackIssues issues={pushResult.trackIssues ?? matchIssues} />
             </div>
-          ) : null}
+          ) : <TransferTrackIssues issues={matchIssues} />}
 
           {accountError ? <div className="form-error">{accountError}</div> : null}
+
         </>
       ) : null}
     </Dialog>

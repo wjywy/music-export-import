@@ -1,4 +1,4 @@
-export type Platform = 'netease' | 'qq' | 'kugou' | 'kuwo' | 'apple';
+export type Platform = 'netease' | 'qq' | 'kugou' | 'kuwo' | 'apple' | 'qishui';
 export type Visibility = 'private' | 'unlisted' | 'public';
 export type SharePermission = 'view' | 'clone';
 
@@ -241,8 +241,8 @@ export interface KuwoSessionStatus {
   autoRefreshSeconds: number;
 }
 
-export type TransferTarget = 'qq' | 'netease' | 'apple';
-export type AccountPlatform = 'netease' | 'qq';
+export type AccountPlatform = 'netease' | 'qq' | 'kugou' | 'qishui' | 'kuwo';
+export type TransferTarget = AccountPlatform | 'apple';
 
 export interface AccountStatus {
   platform: AccountPlatform;
@@ -250,6 +250,7 @@ export interface AccountStatus {
   nickname: string | null;
   connectedAt: string | null;
   h5Available?: boolean;
+  available?: boolean;
 }
 
 export interface AccountQr {
@@ -261,16 +262,29 @@ export interface AccountQr {
 }
 
 export interface AccountQrStatus {
-  status: 'waiting' | 'scanned' | 'authorized' | 'expired';
+  status: 'waiting' | 'scanned' | 'verification_required' | 'authorized' | 'expired' | 'failed';
   nickname?: string | null;
   message?: string | null;
+  verification?: QishuiQrVerification;
 }
+
+export interface QishuiQrVerification {
+  maskedDestination?: string;
+  resendAfterSeconds?: number;
+  sms: boolean;
+  outgoingSms?: { destination: string; message: string };
+}
+
+export type QishuiVerificationAction =
+  | { action: 'send_sms' }
+  | { action: 'submit_sms'; code: string }
+  | { action: 'verify_up_sms' };
 
 export interface AccountPushResult {
   platform: AccountPlatform;
   playlistId: string;
   name: string;
-  url: string;
+  url: string | null;
   added: number;
   skipped: number;
   failed: number;
@@ -289,12 +303,21 @@ export interface PushResult {
   platform: TransferTarget;
   playlistId: string;
   name: string;
-  url: string;
+  url: string | null;
   added: number;
   skipped: number;
   failed: number;
   warning?: string | null;
   unverified?: number;
+  trackIssues?: TrackIssue[];
+}
+
+export interface TrackIssue {
+  title: string;
+  artist: string;
+  position: number;
+  reason: 'unmatched' | 'match_error' | 'duplicate' | 'unresolved' | 'write_failed' |
+    'not_written' | 'privacy_unconfirmed' | 'unverified' | 'already_present';
 }
 
 export interface PushProgress {

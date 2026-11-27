@@ -56,6 +56,14 @@ export async function resolveRedirect(url: string): Promise<string> {
   return response.url || url;
 }
 
+export async function readRedirectLocation(url: string): Promise<string | null> {
+  const response = await rawFetch(url, { redirect: 'manual' });
+  await response.body?.cancel();
+  return response.status >= 300 && response.status < 400
+    ? response.headers.get('location')
+    : null;
+}
+
 export async function fetchText(url: string, opts: FetchOptions = {}): Promise<string> {
   const { timeoutMs = 12_000, headers, ...rest } = opts;
   let response: Response;

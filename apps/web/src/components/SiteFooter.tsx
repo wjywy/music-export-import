@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { FerryMark } from './Wordmark';
 import { useAuth } from '../context/AuthContext';
+import { PLAYLIST_SOURCE_NAMES } from '../lib/platforms';
 
 export function SiteFooter() {
   const { user } = useAuth();
@@ -12,7 +13,7 @@ export function SiteFooter() {
             <FerryMark size={24} />
             <span className="brand-cn">渡口</span>
           </Link>
-          <p>在 QQ 音乐、网易云音乐和 Apple Music 之间迁移歌单。</p>
+          <p>支持从 {PLAYLIST_SOURCE_NAMES}导入公开歌单。</p>
           <div className="footer-links">
             <Link to="/app/import">导入</Link>
             <span aria-hidden="true">·</span>

@@ -12,6 +12,7 @@ import { PlatformCredential } from '../common/entities/platform-credential.entit
 import { CredentialCipher } from '../platforms/credential-cipher.service';
 import type { PlaylistDetail } from '../playlists/playlists.service';
 import type { ReportPushProgress } from '../common/push-progress';
+import { TransferTracks } from '../common/transfer-tracks';
 import {
   AccountPushResult,
   AccountQr,
@@ -25,7 +26,6 @@ import {
   neteaseIdFromUrl,
   normalizeCookie,
   scanLoginUrl,
-  uniqueNumericIds,
 } from './account.utils';
 import { refreshQrSession, type BrowserQrSession } from './netease-qr-browser';
 import { NeteaseQrPool } from './netease-qr-pool';
@@ -301,24 +301,21 @@ export class NeteaseAccountService {
   ): Promise<AccountPushResult> {
     if (await this.official?.ownsSession(userId)) return this.official!.push(userId, detail, name, report);
     const session = await this.readSession(userId);
-    const targetIds = uniqueNumericIds(
-      detail.items.map((item) => {
-        const match = item.matches.find(
-          (entry) => entry.platform === 'netease' && entry.status === 'matched',
-        );
-        if (match?.remoteId) return match.remoteId;
-        if (item.sourcePlatform === 'netease') return neteaseIdFromUrl(item.sourceUrl);
-        return null;
-      }),
-    );
-
-    if (targetIds.length === 0) {
-      throw new BadRequestException(
-        '还没有可写入的网易云曲目。先在「送达」里匹配到网易云，或从网易云歌单导入。',
+    const transfer = new TransferTracks();
+    for (const item of detail.items) {
+      const match = item.matches.find(
+        (entry) => entry.platform === 'netease' && entry.status === 'matched',
       );
+      const id = (match?.remoteId || (item.sourcePlatform === 'netease' ? neteaseIdFromUrl(item.sourceUrl) : null))?.trim();
+      transfer.add(item, id && /^\d{1,20}$/.test(id) && Number(id) > 0 ? id : null);
+    }
+    const targetIds = [...transfer.targets.keys()];
+    const playlistName = compactPlaylistName(name ?? detail.title, 40);
+    if (targetIds.length === 0) {
+      return { platform: 'netease', playlistId: '', name: playlistName, url: null, added: 0,
+        skipped: detail.items.length, failed: 0, warning: '没有匹配到可写入的网易云曲目。', ...transfer.details() };
     }
 
-    const playlistName = compactPlaylistName(name ?? detail.title, 40);
     report?.('creating', 0, 1);
     const create = await neteaseApi.playlist_create({
       name: playlistName,
@@ -350,6 +347,7 @@ export class NeteaseAccountService {
 
     let added = 0;
     let failed = 0;
+    let unverified = 0;
     report?.('writing', 0, targetIds.length);
     for (const chunk of chunkArray(targetIds, TRACK_BATCH)) {
       const response = await neteaseApi.playlist_tracks({
@@ -358,7 +356,14 @@ export class NeteaseAccountService {
         tracks: chunk.join(','),
         cookie: session.cookie,
         crypto: 'weapi',
-      });
+      }).catch(() => null);
+      if (!response) {
+        unverified = chunk.length;
+        failed = targetIds.length - added - unverified;
+        transfer.mark(chunk, 'unverified');
+        transfer.mark(targetIds.slice(added + chunk.length), 'not_written');
+        break;
+      }
       const raw = (response.body ?? {}) as {
         code?: number;
         message?: string;
@@ -366,11 +371,10 @@ export class NeteaseAccountService {
       };
       const body = raw.body ?? raw;
       const code = Number(body.code ?? 0);
-      if (code === 301 || code === 401) {
-        throw new UnauthorizedException('网易云登录已过期，请重新扫码。');
-      }
       if (code !== 200) {
-        failed += chunk.length;
+        failed = targetIds.length - added;
+        transfer.mark(chunk, 'write_failed');
+        transfer.mark(targetIds.slice(added + chunk.length), 'not_written');
         break;
       }
       added += chunk.length;
@@ -385,6 +389,8 @@ export class NeteaseAccountService {
       added,
       skipped: detail.items.length - targetIds.length,
       failed,
+      ...(unverified ? { unverified } : {}),
+      ...transfer.details(),
     };
   }
 

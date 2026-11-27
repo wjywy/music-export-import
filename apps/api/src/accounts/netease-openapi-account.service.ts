@@ -14,6 +14,7 @@ import type { AccountPushResult, AccountQr, AccountQrStatus, AccountStatus } fro
 import { chunkArray, compactPlaylistName, neteaseIdFromUrl } from './account.utils';
 import { resolveNeteaseSongIds } from './netease-openapi-song-resolver';
 import type { ReportPushProgress } from '../common/push-progress';
+import { TransferTracks } from '../common/transfer-tracks';
 import {
   NETEASE_OPENAPI as API, NeteaseOpenApiClient, NeteaseOpenApiError,
   type OpenApiContext, type OpenApiEndpoint, type OpenApiRecord,
@@ -247,20 +248,29 @@ export class NeteaseOpenApiAccountService {
   push(userId: string, detail: PlaylistDetail, name?: string, report?: ReportPushProgress): Promise<AccountPushResult> {
     return this.run(userId, async () => {
       const call = await this.caller(userId);
+      const transfer = new TransferTracks();
       const wanted = new Map<string, { title: string; artist: string }>();
       for (const item of detail.items) {
         const match = item.matches.find((value) => value.platform === 'netease' && value.status === 'matched');
         const id = positiveId(match?.remoteId) ??
           (item.sourcePlatform === 'netease' ? neteaseIdFromUrl(item.sourceUrl) : null);
-        if (id) wanted.set(id, { title: match?.remoteTitle || item.title,
+        if (id && transfer.add(item, id)) wanted.set(id, { title: match?.remoteTitle || item.title,
           artist: match?.remoteArtist || item.artist });
+        if (!id) transfer.record(item, 'unmatched');
       }
-      if (!wanted.size) throw new BadRequestException('还没有可写入的网易云曲目，请先匹配。');
+      const playlistName = compactPlaylistName(name ?? detail.title, 40);
+      if (!wanted.size) return {
+        platform: 'netease', playlistId: '', name: playlistName, url: null, added: 0, failed: 0,
+        skipped: detail.items.length, warning: '没有匹配到可写入的网易云曲目。', ...transfer.details(),
+      };
       const resolved = await resolveNeteaseSongIds(wanted, (keyword) =>
         call<OpenApiRecords>(API.searchSongs, { keyword, limit: 100, offset: 0 }),
         (completed, total) => report?.('resolving', completed, total));
-      if (!resolved.size) throw new BadGatewayException('网易云官方接口未返回已匹配歌曲，请重新匹配后重试。');
-      const playlistName = compactPlaylistName(name ?? detail.title, 40);
+      transfer.mark([...wanted.keys()].filter((id) => !resolved.has(id)), 'unresolved');
+      if (!resolved.size) return {
+        platform: 'netease', playlistId: '', name: playlistName, url: null, added: 0, failed: wanted.size,
+        skipped: detail.items.length - wanted.size, warning: '网易云没有返回可写入的歌曲标识。', ...transfer.details(),
+      };
       report?.('creating', 0, 1);
       const created = await call<OpenApiRecord | string | number>(API.create, { playlistName });
       let playlist = typeof created === 'object' && created ? created : { id: String(created ?? '') };
@@ -280,8 +290,12 @@ export class NeteaseOpenApiAccountService {
       let submitted = 0;
       report?.('writing', 0, ids.length);
       for (const group of chunkArray(ids, PAGE_SIZE)) {
-        await call(API.add, { playlistId: playlist.id, songIdList: group }, 'POST');
         submitted += group.length;
+        try {
+          await call(API.add, { playlistId: playlist.id, songIdList: group }, 'POST');
+        } catch {
+          break;
+        }
         report?.('writing', submitted, ids.length);
       }
       const confirmed = new Set<string>();
@@ -303,8 +317,12 @@ export class NeteaseOpenApiAccountService {
       }
       const added = confirmed.size;
       const unresolved = wanted.size - resolved.size;
-      const unverified = verificationFailed ? resolved.size - added : 0;
-      const unconfirmed = verificationFailed ? 0 : resolved.size - added;
+      const missing = [...resolved.keys()].slice(0, submitted).filter((id) => !confirmed.has(id));
+      transfer.mark(missing, verificationFailed ? 'unverified' : 'write_failed');
+      const notWritten = [...resolved.keys()].slice(submitted);
+      transfer.mark(notWritten, 'not_written');
+      const unverified = verificationFailed ? missing.length : 0;
+      const unconfirmed = verificationFailed ? 0 : missing.length;
       const skipped = detail.items.length - wanted.size;
       const notes = [
         skipped ? `${skipped} 首未匹配或重复，已跳过。` : '',
@@ -314,9 +332,9 @@ export class NeteaseOpenApiAccountService {
       ].filter(Boolean);
       return { platform: 'netease', playlistId: originalId, name: playlistName,
         url: `https://music.163.com/#/playlist?id=${originalId}`, added,
-        skipped, failed: unresolved + unconfirmed,
+        skipped, failed: unresolved + unconfirmed + notWritten.length,
         ...(unverified ? { unverified } : {}),
-        ...(notes.length ? { warning: notes.join('') } : {}) };
+        ...(notes.length ? { warning: notes.join('') } : {}), ...transfer.details() };
     });
   }
 

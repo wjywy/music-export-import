@@ -15,10 +15,7 @@ export function Dashboard() {
   const { user } = useAuth();
   const playlists = useQuery({ queryKey: ['playlists'], queryFn: api.playlists });
   const visible = (playlists.data ?? []).filter(
-    (playlist) =>
-      playlist.sourcePlatform === 'netease' ||
-      playlist.sourcePlatform === 'qq' ||
-      playlist.sourcePlatform === 'apple',
+    (playlist) => playlist.sourcePlatform !== null,
   );
   const count = visible.length;
 
@@ -26,7 +23,7 @@ export function Dashboard() {
     <div className="page">
       <Seo
         title="我的歌单"
-        description="管理已导入的歌单，查看曲目数量与更新时间，继续迁移到 QQ 音乐、网易云音乐或 Apple Music。"
+        description="查看已导入歌单的来源、曲目数量与更新时间，或继续迁移到其他音乐平台。"
         robots={ROBOTS_NOINDEX}
       />
       <div className="page-head">
@@ -80,7 +77,7 @@ export function Dashboard() {
       ) : (
         <EmptyState
           title="还没有歌单"
-          text="粘贴一张 QQ 音乐或网易云音乐的歌单链接，开始第一次迁移。"
+          text="粘贴一张公开歌单链接或分享文案，导入你的第一张歌单。"
         >
           <Link className="btn btn-primary" to="/app/import">
             导入第一张歌单

@@ -42,7 +42,7 @@ export function Register() {
     <div className="auth">
       <Seo
         title="创建账号"
-        description="创建渡口账号，把 QQ 音乐、网易云音乐和 Apple Music 的歌单迁移到另一个平台。"
+        description="创建渡口账号，从六个音乐平台导入公开歌单，保存后再迁移。"
         robots={ROBOTS_NOINDEX}
         crumbs={CRUMBS}
       />

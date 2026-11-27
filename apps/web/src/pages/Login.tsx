@@ -37,7 +37,7 @@ export function Login() {
     <div className="auth">
       <Seo
         title="登录"
-        description="登录渡口，继续整理和迁移你的 QQ 音乐、网易云音乐与 Apple Music 歌单。"
+        description="登录渡口，继续整理和迁移你导入的歌单。"
         robots={ROBOTS_NOINDEX}
         crumbs={CRUMBS}
       />

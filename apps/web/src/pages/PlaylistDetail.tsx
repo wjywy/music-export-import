@@ -44,7 +44,7 @@ export function PlaylistDetail() {
       <>
         <Seo
           title="歌单"
-          description="正在读取歌单内容，随后可以迁移到 QQ 音乐、网易云音乐或 Apple Music。"
+          description="正在读取这张歌单的来源和曲目。"
           robots={ROBOTS_NOINDEX}
         />
         <LoadingBlock label="正在读取歌单…" />
@@ -75,7 +75,7 @@ export function PlaylistDetail() {
     <div className="page">
       <Seo
         title={compactTitle(playlist.title)}
-        description={`在渡口查看《${playlist.title}》的曲目，并迁移到 QQ 音乐、网易云音乐或 Apple Music。`}
+        description={`在渡口查看《${playlist.title}》的来源和曲目，或选择目标平台迁移。`}
         robots={ROBOTS_NOINDEX}
       />
       <div className="breadcrumb">

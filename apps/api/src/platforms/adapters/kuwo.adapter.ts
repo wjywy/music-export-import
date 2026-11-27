@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PLATFORM_META } from '../../common/platforms';
 import { PlatformError } from '../../common/platform-error';
-import { fetchJson, fetchText } from '../http';
+import { fetchJson } from '../http';
 import { KuwoSessionService } from '../kuwo-session.service';
 import {
   ParsedRef,
@@ -27,6 +27,34 @@ interface KuwoSearchResponse {
   abslist?: KuwoSearchSong[];
 }
 
+interface KuwoSong {
+  name?: string;
+  artist?: string;
+  album?: string;
+  duration?: number;
+  rid?: string | number;
+  musicrid?: string;
+  albumpic?: string;
+}
+
+interface KuwoPlaylistResponse {
+  code?: number;
+  data?: {
+    name?: string;
+    userName?: string;
+    img700?: string;
+    img500?: string;
+    img?: string;
+    desc?: string;
+    total?: string | number;
+    musicList?: KuwoSong[];
+  };
+}
+
+const PLAYLIST_API = 'https://wapi.kuwo.cn/api/www/playlist/playListInfo';
+const PAGE_SIZE = 100;
+const MAX_PAGES = 100;
+
 @Injectable()
 export class KuwoAdapter implements PlatformAdapter {
   readonly platform = 'kuwo' as const;
@@ -34,10 +62,10 @@ export class KuwoAdapter implements PlatformAdapter {
 
   constructor(private readonly session: KuwoSessionService) {}
 
-  private async headers(accept = 'application/json'): Promise<Record<string, string>> {
+  private async headers(): Promise<Record<string, string>> {
     return {
       referer: 'https://www.kuwo.cn/',
-      accept,
+      accept: 'application/json',
       ...(await this.session.cookieHeader()),
     };
   }
@@ -49,13 +77,13 @@ export class KuwoAdapter implements PlatformAdapter {
     } catch {
       return null;
     }
-    if (!/(^|\.)kuwo\.cn$/i.test(parsed.hostname)) return null;
-    const id =
-      parsed.searchParams.get('pid') ??
-      parsed.searchParams.get('id') ??
-      parsed.pathname.match(/\/playlist_detail\/(\d+)/)?.[1] ??
-      parsed.pathname.match(/\/playlist\/(\d+)/)?.[1];
-    if (!id || !/^\d+$/.test(id)) return null;
+    if (!/(^|\.)kuwo\.cn$/i.test(parsed.hostname) || !/^https?:$/.test(parsed.protocol)) return null;
+    const fromPath = parsed.pathname.match(/\/(?:playlist_detail|playlist)\/(\d+)\/?$/i)?.[1];
+    const fromQuery = /\/(?:playlist(?:_detail)?|playlist\/index|playlist\/playListInfo)\/?$/i.test(parsed.pathname)
+      ? parsed.searchParams.get('pid') ?? parsed.searchParams.get('playlistId') ?? parsed.searchParams.get('id')
+      : null;
+    const id = fromPath ?? fromQuery;
+    if (!id || !/^\d{1,20}$/.test(id)) return null;
     return {
       platform: this.platform,
       kind: 'playlist',
@@ -65,46 +93,43 @@ export class KuwoAdapter implements PlatformAdapter {
   }
 
   async fetchPlaylist(ref: ParsedRef): Promise<RemotePlaylist> {
-    const html = await fetchText(`https://www.kuwo.cn/playlist_detail/${ref.id}`, {
-      headers: await this.headers('text/html,application/xhtml+xml'),
-      timeoutMs: 15_000,
-    });
-
-    if (!html.includes('playListInfo') || !html.includes('musicList')) {
-      throw new PlatformError(
-        'NOT_FOUND',
-        '没有找到这个酷我歌单，可能已删除、设为私密，或链接有误。',
-      );
+    const first = await this.fetchPlaylistPage(ref.id, 1);
+    if (!first?.musicList?.length) {
+      throw new PlatformError('NOT_FOUND', '没有找到可读取的酷我歌单，请确认歌单已公开。');
     }
-
-    const payloadStart = html.indexOf('playListInfo:{');
-    const payload = payloadStart >= 0 ? html.slice(payloadStart) : html;
-    const title = this.documentTitle(html);
-    const creator = this.stringField(payload, 'userName') ?? title.creator;
-    const name = title.name || this.stringField(payload, 'name') || '未命名歌单';
-    const coverUrl =
-      this.stringField(payload, 'img700') ??
-      this.stringField(payload, 'img500') ??
-      this.stringField(payload, 'img');
-    const description = this.description(html) ?? this.stringField(payload, 'tag');
-
-    const array = this.extractArray(payload, 'musicList');
-    const objects = array ? this.splitObjects(array) : [];
-    const tracks = objects
-      .map((object) => this.toTrack(object))
-      .filter((track): track is RemoteTrack => Boolean(track));
-
-    if (tracks.length === 0) {
+    const total = Number(first.total);
+    const songs = [...first.musicList];
+    const pages = Math.ceil(total / PAGE_SIZE);
+    if (!Number.isSafeInteger(total) || total < songs.length || pages > MAX_PAGES) {
+      throw new PlatformError('UNAVAILABLE', '酷我音乐未返回可读取的歌单页数。');
+    }
+    for (let page = 2; page <= pages; page += 1) {
+      const result = await this.fetchPlaylistPage(ref.id, page);
+      if (!result?.musicList?.length) {
+        throw new PlatformError('UNAVAILABLE', `酷我音乐第 ${page} 页读取失败，请稍后重试。`);
+      }
+      songs.push(...result.musicList);
+    }
+    const tracks = songs.map((song) => this.toTrack(song)).filter((track): track is RemoteTrack => track !== null);
+    if (!tracks.length) {
       throw new PlatformError('NOT_FOUND', '这个酷我歌单没有可读取的曲目。');
     }
-
     return {
-      name,
-      description: description ?? null,
-      coverUrl: coverUrl ?? null,
-      creator: creator ?? null,
+      name: this.decode(first.name ?? '') || '酷我音乐歌单',
+      description: first.desc ? this.decode(first.desc) : null,
+      coverUrl: first.img700 ?? first.img500 ?? first.img ?? null,
+      creator: first.userName ? this.decode(first.userName) : null,
       tracks,
+      warning: tracks.length < total ? `酷我公开数据提供了 ${tracks.length} / ${total} 首曲目。` : undefined,
     };
+  }
+
+  private async fetchPlaylistPage(id: string, page: number) {
+    const params = new URLSearchParams({ pid: id, pn: String(page), rn: String(PAGE_SIZE) });
+    const result = await fetchJson<KuwoPlaylistResponse>(`${PLAYLIST_API}?${params}`, {
+      headers: { referer: 'https://www.kuwo.cn/' },
+    });
+    return result.code === 200 ? result.data : undefined;
   }
 
   async search(query: string, limit: number): Promise<SearchHit[]> {
@@ -136,145 +161,19 @@ export class KuwoAdapter implements PlatformAdapter {
     };
   }
 
-  private toTrack(object: string): RemoteTrack | null {
-    const name = this.stringField(object, 'name');
-    if (!name) return null;
-    const artist = this.stringField(object, 'artist') ?? '';
-    const seconds = this.numberField(object, 'duration');
-    const rid =
-      this.numberField(object, 'rid')?.toString() ??
-      this.stringField(object, 'musicrid')?.replace(/^MUSIC_/, '') ??
-      null;
+  private toTrack(song: KuwoSong): RemoteTrack | null {
+    const title = this.decode(song.name ?? '').trim();
+    if (!title) return null;
+    const rid = song.rid ?? song.musicrid?.replace(/^MUSIC_/, '');
     return {
-      title: name,
-      artist,
-      album: this.stringField(object, 'album'),
-      durationMs: seconds ? seconds * 1000 : null,
-      coverUrl: null,
+      title,
+      artist: this.decode(song.artist ?? ''),
+      album: song.album ? this.decode(song.album) : null,
+      durationMs: song.duration && song.duration > 0 ? song.duration * 1000 : null,
+      coverUrl: song.albumpic ?? null,
       sourceUrl: rid ? `https://www.kuwo.cn/play_detail/${rid}` : null,
-      sourceId: rid,
+      sourceId: rid ? String(rid) : null,
     };
-  }
-
-  private documentTitle(html: string): { name: string; creator: string | null } {
-    const raw = html.match(/<title>([^<]*)<\/title>/)?.[1] ?? '';
-    const title = this.decode(raw);
-    const trimmed = title.replace(/_酷我音乐\s*$/, '').trim();
-    const parts = trimmed.split('_');
-    if (parts.length >= 2) {
-      const creator = parts.pop()?.trim() ?? null;
-      return { name: parts.join('_').trim() || trimmed, creator };
-    }
-    return { name: trimmed, creator: null };
-  }
-
-  private description(html: string): string | null {
-    const match = html.match(
-      /<p[^>]*class="intr_txt"[^>]*>([\s\S]*?)<\/p>/i,
-    );
-    if (!match) return null;
-    const text = this.decode(
-      match[1]
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/&nbsp;/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim(),
-    );
-    return text || null;
-  }
-
-  private extractArray(source: string, key: string): string | null {
-    const marker = `${key}:[`;
-    const start = source.indexOf(marker);
-    if (start < 0) return null;
-    let index = start + marker.length;
-    let depth = 1;
-    let quote: string | null = null;
-    let escaped = false;
-    for (; index < source.length; index += 1) {
-      const char = source[index];
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (char === '\\') {
-        escaped = true;
-        continue;
-      }
-      if (quote) {
-        if (char === quote) quote = null;
-        continue;
-      }
-      if (char === '"' || char === "'") {
-        quote = char;
-        continue;
-      }
-      if (char === '[') depth += 1;
-      if (char === ']') {
-        depth -= 1;
-        if (depth === 0) return source.slice(start + marker.length, index);
-      }
-    }
-    return null;
-  }
-
-  private splitObjects(array: string): string[] {
-    const objects: string[] = [];
-    let depth = 0;
-    let start = -1;
-    let quote: string | null = null;
-    let escaped = false;
-    for (let index = 0; index < array.length; index += 1) {
-      const char = array[index];
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (char === '\\') {
-        escaped = true;
-        continue;
-      }
-      if (quote) {
-        if (char === quote) quote = null;
-        continue;
-      }
-      if (char === '"' || char === "'") {
-        quote = char;
-        continue;
-      }
-      if (char === '{') {
-        if (depth === 0) start = index;
-        depth += 1;
-      } else if (char === '}') {
-        depth -= 1;
-        if (depth === 0 && start >= 0) {
-          objects.push(array.slice(start, index + 1));
-          start = -1;
-        }
-      }
-    }
-    return objects;
-  }
-
-  private stringField(source: string, key: string): string | null {
-    const match = source.match(
-      new RegExp(`(?:^|[,{])\\s*${key}\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`),
-    );
-    if (!match) return null;
-    try {
-      return JSON.parse(match[1]) as string;
-    } catch {
-      return match[1].slice(1, -1);
-    }
-  }
-
-  private numberField(source: string, key: string): number | null {
-    const match = source.match(
-      new RegExp(`(?:^|[,{])\\s*${key}\\s*:\\s*(-?\\d+(?:\\.\\d+)?)`),
-    );
-    if (!match) return null;
-    const value = Number(match[1]);
-    return Number.isFinite(value) ? value : null;
   }
 
   private decode(value: string): string {

@@ -1,14 +1,44 @@
-import { IsIn, Matches, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
-import { AccountPlatform } from './account.types';
+import { IsBoolean, IsIn, Matches, IsOptional, IsString, MaxLength, MinLength, ValidateIf } from 'class-validator';
+import { ACCOUNT_PLATFORMS, AccountPlatform } from './account.types';
 
 export class PushPlaylistDto {
-  @IsIn(['netease', 'qq'], { message: '目标平台只支持网易云音乐和 QQ 音乐。' })
+  @IsIn(ACCOUNT_PLATFORMS, { message: '请选择支持账号写入的目标平台。' })
   platform: AccountPlatform;
 
   @IsOptional()
   @IsString()
   @MaxLength(40)
   name?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  confirmPublic?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  resumeEmpty?: boolean;
+}
+
+export class StartKuwoSmsDto {
+  @Matches(/^1\d{10}$/, { message: '请输入 11 位中国大陆手机号。' })
+  phone: string;
+
+  @IsBoolean()
+  allowAccountCreation: boolean;
+}
+
+export class VerifyKuwoSmsDto {
+  @Matches(/^\d{5}$/, { message: '请输入 5 位短信验证码。' })
+  code: string;
+}
+
+export class QishuiQrVerificationDto {
+  @IsIn(['send_sms', 'submit_sms', 'verify_up_sms'])
+  action: 'send_sms' | 'submit_sms' | 'verify_up_sms';
+
+  @ValidateIf((dto: QishuiQrVerificationDto) => dto.action === 'submit_sms' || dto.code !== undefined)
+  @Matches(/^\d{6}$/, { message: '请输入 6 位短信验证码。' })
+  code?: string;
 }
 
 export class ConnectCookieDto {

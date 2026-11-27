@@ -27,7 +27,7 @@ test('migration searches only new songs, reuses negative results and keeps expli
     matches: records.filter((record) => record.itemId === item.id) })) }) as never;
   let pushed = false;
   const service = new AccountsService({ push: async () => { pushed = true; return {}; } } as never,
-    {} as never, playlists);
+    {} as never, playlists, {} as never, {} as never);
   const progress: number[] = [];
   await service.push('owner', 'playlist', 'netease', undefined, (stage, completed) => {
     if (stage === 'matching') progress.push(completed);
@@ -55,7 +55,7 @@ for (const platform of ['netease', 'qq'] as const) {
     const service = new AccountsService({ push: async () => { writes += 1; return {}; } } as never,
       { push: async () => { writes += 1; return {}; } } as never,
       { getDetail: async () => { reads += 1; return detail; },
-        match: async () => { throw new Error('must not re-match saved results'); } } as never);
+        match: async () => { throw new Error('must not re-match saved results'); } } as never, {} as never, {} as never);
     await service.push('owner', 'playlist', platform);
     assert.equal(reads, 1);
     assert.equal(writes, 1);
@@ -83,7 +83,7 @@ test('a partial search timeout remains retryable instead of becoming a saved no-
   );
   playlists.getDetail = async () => ({ title: 'test', items: items.map((item) => ({ ...item,
     matches: records.filter((record) => record.itemId === item.id).map((record) => ({ ...record, platform: 'netease' })) })) }) as never;
-  const service = new AccountsService({ push: async () => ({}) } as never, {} as never, playlists);
+  const service = new AccountsService({ push: async () => ({}) } as never, {} as never, playlists, {} as never, {} as never);
   await service.push('owner', 'playlist', 'netease');
   assert.equal(records.find((record) => record.itemId === 'absent')?.status, 'missing');
   assert.equal(records.some((record) => record.itemId === 'temporary'), false);
@@ -99,7 +99,7 @@ test('a pending migration cannot be started twice and releases its lock afterwar
   const detail = { items: [{ sourcePlatform: 'netease', sourceUrl: 'https://music.163.com/song?id=1', matches: [] }] };
   let writes = 0;
   const service = new AccountsService({ push: async () => { writes += 1; await gate; return {}; } } as never,
-    {} as never, { getDetail: async () => detail } as never);
+    {} as never, { getDetail: async () => detail } as never, {} as never, {} as never);
   const first = service.push('owner', 'playlist', 'netease');
   await assert.rejects(() => service.push('owner', 'playlist', 'netease'), /正在写入/);
   release(); await first;
@@ -116,7 +116,7 @@ test('failure to query a new song does not block existing usable matches', async
   const { PlatformError } = await import('../../src/common/platform-error');
   const service = new AccountsService({ push: async () => { writes += 1;
     return { added: 1, skipped: 1, failed: 0 }; } } as never, {} as never,
-    { getDetail: async () => detail, match: async () => { throw new PlatformError('UNAVAILABLE', 'temporary timeout'); } } as never);
+    { getDetail: async () => detail, match: async () => { throw new PlatformError('UNAVAILABLE', 'temporary timeout'); } } as never, {} as never, {} as never);
   const result = await service.push('owner', 'playlist', 'netease');
   assert.equal(writes, 1);
   assert.equal(result.added, 1);
