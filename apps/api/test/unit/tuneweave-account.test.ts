@@ -167,39 +167,24 @@ test('matches Kuwo public search, requires public consent, writes by account and
   });
 });
 
-test('completes Soda SMS verification on the original user-bound QR', async (t) => {
+test('ends a Soda QR when the platform only offers a code sent to the user', async (t) => {
   const { service, requests, rows } = await setup(t, (request, body) => {
     if (request.url === '/v1/auth/qr') return { transaction_id: 'upstream-qr', url: 'https://example.com/qr' };
-    if (request.url === '/v1/auth/qr/upstream-qr') {
-      return { state: 'verification_required', verification: {
-        methods: ['sms'], masked_destination: '139****1234', resend_after_secs: 0,
-      } };
-    }
-    assert.equal(request.url, '/v1/auth/qr/upstream-qr/verification');
-    if (body.action === 'send_sms') {
-      assert.deepEqual(body, { action: 'send_sms' });
-      return { state: 'verification_required', verification: {
-        methods: ['sms'], masked_destination: '139****1234', resend_after_secs: 60,
-      } };
-    }
-    assert.deepEqual(body, { action: 'submit_sms', code: '123456' });
-    return login('soda');
+    assert.equal(request.url, '/v1/auth/qr/upstream-qr');
+    assert.equal(request.method, 'GET');
+    assert.deepEqual(body, {});
+    return { state: 'verification_required', verification: { methods: ['sms'], masked_destination: '139****1234' } };
   });
   const qr = await service.startQr('alice');
-  await assert.rejects(service.verifyQr('alice', qr.key, { action: 'send_sms' }), /没有为这次扫码提供/);
+  await assert.rejects(service.verifyQr('alice', qr.key), /还未收到汽水的手动短信验证信息/);
   const state = await service.checkQr('alice', qr.key);
-  assert.equal(state.status, 'verification_required');
-  assert.equal(state.verification?.maskedDestination, '139****1234');
-  assert.equal((await service.checkQr('alice', qr.key)).status, 'verification_required');
-  assert.deepEqual(await service.verifyQr('bob', qr.key, { action: 'send_sms' }), { status: 'expired' });
-  await assert.rejects(service.verifyQr('alice', qr.key, { action: 'verify_up_sms' }), /没有为这次扫码提供/);
-  const sent = await service.verifyQr('alice', qr.key, { action: 'send_sms' });
-  assert.equal(sent.verification?.resendAfterSeconds, 60);
+  assert.equal(state.status, 'failed');
+  assert.match(state.message ?? '', /在汽水音乐或抖音 App 完成账号验证/);
+  assert.equal(state.verification, undefined);
+  assert.deepEqual(await service.checkQr('alice', qr.key), { status: 'expired' });
+  assert.deepEqual(await service.verifyQr('alice', qr.key), { status: 'expired' });
   assert.ok(!rows.has('alice:qishui'));
-  const complete = await service.verifyQr('alice', qr.key, { action: 'submit_sms', code: '123456' });
-  assert.equal(complete.status, 'authorized');
-  assert.ok(rows.has('alice:qishui'));
-  assert.equal(requests.filter((path) => path.endsWith('/verification')).length, 2);
+  assert.deepEqual(requests, ['/v1/auth/qr', '/v1/auth/qr/upstream-qr']);
 });
 
 test('continues polling Soda after it accepts an outgoing SMS', async (t) => {
@@ -219,7 +204,7 @@ test('continues polling Soda after it accepts an outgoing SMS', async (t) => {
   const qr = await service.startQr('alice');
   const state = await service.checkQr('alice', qr.key);
   assert.deepEqual(state.verification?.outgoingSms, { destination: '10612345', message: '短信内容' });
-  assert.deepEqual(await service.verifyQr('alice', qr.key, { action: 'verify_up_sms' }), { status: 'scanned' });
+  assert.deepEqual(await service.verifyQr('alice', qr.key), { status: 'scanned' });
   assert.equal((await service.checkQr('alice', qr.key)).status, 'authorized');
 });
 

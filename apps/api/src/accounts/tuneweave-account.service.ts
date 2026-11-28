@@ -17,7 +17,7 @@ import { scoreCandidate } from '../platforms/matching.service';
 import type { PlaylistDetail } from '../playlists/playlists.service';
 import type {
   AccountPushResult, AccountQr, AccountQrStatus, AccountStatus,
-  QishuiQrVerification, QishuiVerificationAction, TuneWeavePlatform,
+  QishuiQrVerification, TuneWeavePlatform,
 } from './account.types';
 import { chunkArray } from './account.utils';
 import { isCallerCredential, TUNEWEAVE_PROVIDER, TuneWeaveClient, TuneWeaveError, TuneWeaveProvider } from './tuneweave.client';
@@ -51,8 +51,6 @@ interface ProviderLogin {
   profile?: { platform: string; authenticated: boolean; user_id?: string; nickname?: string };
   verification?: {
     methods?: unknown;
-    masked_destination?: string;
-    resend_after_secs?: number;
     up_sms?: { destination?: string; message?: string };
   };
 }
@@ -172,32 +170,32 @@ export class TuneWeaveAccountService {
     return this.continueQr(userId, key);
   }
 
-  async verifyQr(userId: string, key: string, action: QishuiVerificationAction): Promise<AccountQrStatus> {
-    return this.continueQr(userId, key, action);
+  async verifyQr(userId: string, key: string): Promise<AccountQrStatus> {
+    return this.continueQr(userId, key, true);
   }
 
-  private async continueQr(userId: string, key: string, action?: QishuiVerificationAction): Promise<AccountQrStatus> {
+  private async continueQr(userId: string, key: string, verifyOutgoingSms = false): Promise<AccountQrStatus> {
     const slot = `${userId}:qishui`;
     const challenge = this.getChallenge(slot, key);
     if (!challenge) return { status: 'expired' };
     const verification = challenge.verification;
-    if (!action && verification) return { status: 'verification_required', verification };
-    if (!action && challenge.busy) return { status: 'waiting' };
-    if (action && !(action.action === 'verify_up_sms' ? verification?.outgoingSms : verification?.sms)) {
-      throw new BadRequestException('汽水没有为这次扫码提供此验证方式。');
+    if (!verifyOutgoingSms && verification) return { status: 'verification_required', verification };
+    if (!verifyOutgoingSms && challenge.busy) return { status: 'waiting' };
+    if (verifyOutgoingSms && !verification) {
+      throw new BadRequestException('这次扫码还未收到汽水的手动短信验证信息。');
     }
     return this.exclusive(slot, async () => {
       challenge.busy = true;
       try {
         const path = `/v1/auth/qr/${encodeURIComponent(challenge.upstreamId)}`;
-        const data = await this.client.request<ProviderLogin>(
-          'soda', action ? `${path}/verification` : path, action ? { body: action } : {},
-        );
+        const data = verifyOutgoingSms
+          ? await this.client.request<ProviderLogin>('soda', `${path}/verification`, { body: { action: 'verify_up_sms' } })
+          : await this.client.request<ProviderLogin>('soda', path);
         if (data.state === 'verification_required') {
           const next = this.readVerification(data.verification);
           if (!next) {
             this.pending.delete(slot);
-            return { status: 'failed', message: '汽水未返回可用的短信验证方式，请重新扫码。' };
+            return { status: 'failed', message: '这次扫码未提供手动短信验证。请在汽水音乐或抖音 App 完成账号验证后，再生成二维码。' };
           }
           challenge.verification = next;
           return { status: data.state, verification: challenge.verification };
@@ -215,9 +213,6 @@ export class TuneWeaveAccountService {
             this.pending.delete(slot);
             return { status: 'expired', message: '这次汽水登录已结束，请重新扫码验证。' };
           }
-          if (action?.action === 'submit_sms' && error.providerCode === 'invalid_request') {
-            throw new BadRequestException('汽水未接受这次验证码，请核对后再试。');
-          }
         }
         throw error;
       } finally {
@@ -227,22 +222,12 @@ export class TuneWeaveAccountService {
   }
 
   private readVerification(value: ProviderLogin['verification']): QishuiQrVerification | undefined {
-    const methods = Array.isArray(value?.methods) ? value.methods : [];
-    const sms = methods.includes('sms');
+    if (!Array.isArray(value?.methods) || !value.methods.includes('up_sms')) return undefined;
     const destination = value?.up_sms?.destination;
     const message = value?.up_sms?.message;
-    const outgoingSms = methods.includes('up_sms') && typeof destination === 'string' &&
-      destination.length <= 32 && /^\+?\d+$/.test(destination) &&
-      typeof message === 'string' && message.length > 0 && Buffer.byteLength(message) <= 256
-        ? { destination, message } : undefined;
-    if (!sms && !outgoingSms) return undefined;
-    return {
-      sms, outgoingSms,
-      maskedDestination: typeof value?.masked_destination === 'string' ? value.masked_destination.slice(0, 64) : undefined,
-      resendAfterSeconds: Number.isSafeInteger(value?.resend_after_secs) && value?.resend_after_secs
-        ? Math.min(CHALLENGE_MS / 1000, Math.max(0, value.resend_after_secs))
-        : 0,
-    };
+    if (typeof destination !== 'string' || destination.length > 32 || !/^\+?\d+$/.test(destination) ||
+      typeof message !== 'string' || message.length === 0 || Buffer.byteLength(message) > 256) return undefined;
+    return { outgoingSms: { destination, message } };
   }
 
   async startSms(userId: string, phone: string, allowAccountCreation: boolean) {

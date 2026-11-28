@@ -92,7 +92,7 @@ pnpm dev
 
 在受信任的环境运行 [TuneWeave HTTP v1 服务](https://github.com/MOPELotus/TuneWeave/releases/tag/v1.0.0-beta.4)。与 API 共用回环地址时设置 `TUNEWEAVE_URL=http://127.0.0.1:7832`。在同一个专用 Docker 网络内，可给 TuneWeave 设置网络别名 `tuneweave`，用 `TUNEWEAVE_URL=http://tuneweave:7832` 连接。跨主机连接使用 HTTPS。重启 API 后即可启用酷我。渡口加密保存各用户的账号凭证，TuneWeave 使用调用方凭证模式。
 
-汽水还需要为 TuneWeave 接好[配套签名服务](https://github.com/MOPELotus/TuneWeave/blob/v1.0.0-beta.4/docs/authentication.md#汽水官方签名服务)。完成签名服务配置后，再为渡口 API 设置 `TUNEWEAVE_SODA_ENABLED=true`。汽水如要求额外验证，可在同一次扫码流程中按渡口显示的方式完成短信验证。
+汽水还需要为 TuneWeave 接好[配套签名服务](https://github.com/MOPELotus/TuneWeave/blob/v1.0.0-beta.4/docs/authentication.md#汽水官方签名服务)。完成签名服务配置后，再为渡口 API 设置 `TUNEWEAVE_SODA_ENABLED=true`。汽水若提供手动短信验证，请用账号绑定的手机号按页面显示的号码和内容发送短信，再回渡口核验。若这次扫码未提供手动短信验证，请在汽水音乐或抖音 App 完成账号验证后再扫码。
 
 常用脚本：
 

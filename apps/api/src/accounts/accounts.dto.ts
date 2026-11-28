@@ -1,4 +1,4 @@
-import { IsBoolean, IsIn, Matches, IsOptional, IsString, MaxLength, MinLength, ValidateIf } from 'class-validator';
+import { Equals, IsBoolean, IsIn, Matches, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import { ACCOUNT_PLATFORMS, AccountPlatform } from './account.types';
 
 export class PushPlaylistDto {
@@ -33,12 +33,8 @@ export class VerifyKuwoSmsDto {
 }
 
 export class QishuiQrVerificationDto {
-  @IsIn(['send_sms', 'submit_sms', 'verify_up_sms'])
-  action: 'send_sms' | 'submit_sms' | 'verify_up_sms';
-
-  @ValidateIf((dto: QishuiQrVerificationDto) => dto.action === 'submit_sms' || dto.code !== undefined)
-  @Matches(/^\d{6}$/, { message: '请输入 6 位短信验证码。' })
-  code?: string;
+  @Equals('verify_up_sms', { message: '请用账号绑定的手机号手动发送短信，再回来核验。' })
+  action: 'verify_up_sms';
 }
 
 export class ConnectCookieDto {

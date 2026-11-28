@@ -235,21 +235,19 @@ test('reports disconnected music accounts', async () => {
   assert.ok(res.body.accounts.every((entry: { connected: boolean }) => entry.connected === false));
 });
 
-test('authorizes and persists Soda QR verification only for its owner', async (t) => {
+test('accepts only manual Soda SMS verification and persists credentials only for the QR owner', async (t) => {
   const client = app.get(TuneWeaveClient);
+  const outgoingSms = { destination: '10612345', message: '汽水短信内容' };
   const sidecar = t.mock.method(client, 'request', async (platform: string, path: string, options?: { body?: object }) => {
     assert.equal(platform, 'soda');
-    const verification = { methods: ['sms'], masked_destination: '139****1234', resend_after_secs: 0 };
+    const verification = { methods: ['sms', 'up_sms'], masked_destination: '139****1234', up_sms: outgoingSms };
     switch (path) {
       case '/v1/auth/qr':
         return { transaction_id: 'fixture-qr', url: 'https://example.com/qr' };
       case '/v1/auth/qr/fixture-qr':
         return { state: 'verification_required', verification };
       case '/v1/auth/qr/fixture-qr/verification':
-        if ((options?.body as { action?: string })?.action === 'send_sms') {
-          return { state: 'verification_required', verification: { ...verification, resend_after_secs: 60 } };
-        }
-        assert.deepEqual(options?.body, { action: 'submit_sms', code: '123456' });
+        assert.deepEqual(options?.body, { action: 'verify_up_sms' });
         return {
           state: 'confirmed',
           profile: { platform: 'soda', authenticated: true, user_id: '42', nickname: '汽水测试账号' },
@@ -263,16 +261,15 @@ test('authorizes and persists Soda QR verification only for its owner', async (t
   const path = `/api/accounts/qishui/qr/${qr.body.key}`;
   const pending = await request(http).get(path).set(auth(token)).expect(200);
   assert.equal(pending.body.status, 'verification_required');
-  assert.equal(pending.body.verification.maskedDestination, '139****1234');
+  assert.deepEqual(pending.body.verification, { outgoingSms });
   const verify = `${path}/verification`;
-  await request(http).post(verify).send({ action: 'send_sms' }).expect(401);
-  const other = await request(http).post(verify).set(auth(secondToken)).send({ action: 'send_sms' }).expect(201);
+  await request(http).post(verify).send({ action: 'verify_up_sms' }).expect(401);
+  const other = await request(http).post(verify).set(auth(secondToken)).send({ action: 'verify_up_sms' }).expect(201);
   assert.equal(other.body.status, 'expired');
-  await request(http).post(verify).set(auth(token)).send({ action: 'submit_sms', code: 123456 }).expect(400);
-  await request(http).post(verify).set(auth(token)).send({ action: 'send_sms', code: '123456' }).expect(400);
+  await request(http).post(verify).set(auth(token)).send({ action: 'send_sms' }).expect(400);
+  await request(http).post(verify).set(auth(token)).send({ action: 'submit_sms', code: '123456' }).expect(400);
   assert.equal(sidecar.mock.callCount(), 2);
-  await request(http).post(verify).set(auth(token)).send({ action: 'send_sms' }).expect(201);
-  const confirmed = await request(http).post(verify).set(auth(token)).send({ action: 'submit_sms', code: '123456' }).expect(201);
+  const confirmed = await request(http).post(verify).set(auth(token)).send({ action: 'verify_up_sms' }).expect(201);
   assert.deepEqual(confirmed.body, { status: 'authorized', nickname: '汽水测试账号' });
   assert.equal(confirmed.headers['cache-control'], 'no-store');
   const status = await request(http).get('/api/accounts').set(auth(token)).expect(200);

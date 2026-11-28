@@ -14,7 +14,6 @@ import type {
   PlaylistSummary,
   PushResult,
   PushProgress,
-  QishuiVerificationAction,
   User,
 } from './types';
 import { PushStreamError, readPushStream } from './push-progress';
@@ -166,9 +165,9 @@ export const api = {
     request<AccountQrStatus>(`/accounts/${platform}/qr/${encodeURIComponent(key)}`, {
       timeoutMs: platform === 'qishui' ? 55_000 : platform === 'kugou' ? 50_000 : 5_000,
     }),
-  verifyQishuiQr: (key: string, action: QishuiVerificationAction) =>
+  verifyQishuiQr: (key: string) =>
     request<AccountQrStatus>(`/accounts/qishui/qr/${encodeURIComponent(key)}/verification`, {
-      method: 'POST', body: jsonBody(action), timeoutMs: 55_000,
+      method: 'POST', body: jsonBody({ action: 'verify_up_sms' }), timeoutMs: 55_000,
     }),
   startKuwoSms: (phone: string, allowAccountCreation: boolean) =>
     request<{ key: string; expiresAt: string }>('/accounts/kuwo/sms', {

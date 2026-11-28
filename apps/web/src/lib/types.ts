@@ -269,16 +269,8 @@ export interface AccountQrStatus {
 }
 
 export interface QishuiQrVerification {
-  maskedDestination?: string;
-  resendAfterSeconds?: number;
-  sms: boolean;
-  outgoingSms?: { destination: string; message: string };
+  outgoingSms: { destination: string; message: string };
 }
-
-export type QishuiVerificationAction =
-  | { action: 'send_sms' }
-  | { action: 'submit_sms'; code: string }
-  | { action: 'verify_up_sms' };
 
 export interface AccountPushResult {
   platform: AccountPlatform;

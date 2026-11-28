@@ -21,7 +21,6 @@ import type {
   Platform,
   PushResult,
   PushProgress as Progress,
-  QishuiVerificationAction,
   Track,
   TrackIssue,
   TransferTarget,
@@ -122,7 +121,6 @@ export function TransferDialog({
   const qrRequest = useRef(0);
   const [qrVerification, setQrVerification] = useState<AccountQrStatus['verification']>();
   const [verificationBusy, setVerificationBusy] = useState(false);
-  const [resendAt, setResendAt] = useState(0);
   const [oauthBusy, setOAuthBusy] = useState(false);
   const [accountError, setAccountError] = useState<string | null>(null);
   const [cookieOpen, setCookieOpen] = useState(false);
@@ -260,16 +258,15 @@ export function TransferDialog({
     }
   }
 
-  async function verifyQishui(action: QishuiVerificationAction) {
+  async function verifyQishui() {
     if (!qr || target !== 'qishui' || verificationBusy) return;
     const request = qrRequest.current;
     setVerificationBusy(true);
     setAccountError(null);
     try {
-      const next = await api.verifyQishuiQr(qr.key, action);
+      const next = await api.verifyQishuiQr(qr.key);
       if (request !== qrRequest.current) return;
       setQrVerification(next.verification);
-      setResendAt(Date.now() + (next.verification?.resendAfterSeconds ?? 0) * 1_000);
       setQrState(next.status);
       if (next.status === 'authorized') {
         setQr(null);
@@ -532,7 +529,6 @@ export function TransferDialog({
         if (status.status === 'verification_required' && status.verification) {
           finished = true;
           setQrVerification(status.verification);
-          setResendAt(Date.now() + (status.verification.resendAfterSeconds ?? 0) * 1_000);
           setQrState(status.status);
           return;
         }
@@ -1027,8 +1023,8 @@ export function TransferDialog({
                   <Loading label={`正在生成二维码，最多等待 ${target === 'qishui' ? 55 : ACCOUNT_QR_TIMEOUT_SECONDS} 秒`} />
                 </div>
               ) : qrVerification ? (
-                <QishuiQrVerification verification={qrVerification} resendAt={resendAt}
-                  busy={verificationBusy} onVerify={(action) => void verifyQishui(action)} />
+                <QishuiQrVerification verification={qrVerification}
+                  busy={verificationBusy} onVerify={() => void verifyQishui()} />
               ) : qr ? (
                 <div className="account-qr">
                   {target === 'netease'

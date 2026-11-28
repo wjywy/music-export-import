@@ -207,7 +207,7 @@ test('Kuwo SMS login and public creation each require consent', async ({ page })
   expect(writes).toBe(1);
 });
 
-test('Soda sends and verifies SMS on the same QR without starting a migration', async ({ page }) => {
+test('Soda shows manual SMS instructions and verifies on the same QR', async ({ page }) => {
   const key = 'soda-qr';
   let connected = false;
   let qrCount = 0;
@@ -222,18 +222,13 @@ test('Soda sends and verifies SMS on the same QR without starting a migration', 
       platform: 'qishui', key, image: '/favicon.svg', expiresAt: new Date(Date.now() + 180_000).toISOString(),
     } });
   });
-  const verification = { sms: true, maskedDestination: '139****1234', resendAfterSeconds: 0 };
+  const verification = { outgoingSms: { destination: '10612345', message: '汽水短信内容' } };
   await page.route(`**/api/accounts/qishui/qr/${key}`, (route) => {
     polls += 1;
     return route.fulfill({ json: { status: 'verification_required', verification } });
   });
   await page.route(`**/api/accounts/qishui/qr/${key}/verification`, (route) => {
-    const body = route.request().postDataJSON();
-    posted.push(body);
-    if (body.action === 'send_sms') {
-      return route.fulfill({ json: { status: 'verification_required',
-        verification: { ...verification, resendAfterSeconds: 60 } } });
-    }
+    posted.push(route.request().postDataJSON());
     connected = true;
     return route.fulfill({ json: { status: 'authorized' } });
   });
@@ -245,15 +240,16 @@ test('Soda sends and verifies SMS on the same QR without starting a migration', 
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: '汽水音乐' }).click();
   await dialog.getByRole('button', { name: '扫码连接 汽水音乐' }).click();
-  await expect(dialog.getByText('139****1234')).toBeVisible();
-  await dialog.getByRole('button', { name: '发送汽水验证码' }).click();
-  await expect(dialog.getByRole('button', { name: /秒后可重发/ })).toBeDisabled();
-  await dialog.getByLabel('汽水短信验证码').fill('123456');
-  await dialog.getByRole('button', { name: '验证并连接' }).click();
+  await expect(dialog.getByText(/在手机短信 App 发送短信/)).toContainText('10612345');
+  await expect(dialog.getByText('汽水短信内容', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '发送汽水验证码' })).toHaveCount(0);
+  await expect(dialog.getByLabel('汽水短信验证码')).toHaveCount(0);
+  expect(posted).toEqual([]);
+  await dialog.getByRole('button', { name: '我已发送，继续核验' }).click();
   await expect(dialog.getByRole('button', { name: /一键迁移/ })).toBeVisible();
   expect(qrCount).toBe(1);
   expect(polls).toBe(1);
-  expect(posted).toEqual([{ action: 'send_sms' }, { action: 'submit_sms', code: '123456' }]);
+  expect(posted).toEqual([{ action: 'verify_up_sms' }]);
 });
 
 test('Soda can resume an empty playlist and shows each skipped or failed track', async ({ page }) => {

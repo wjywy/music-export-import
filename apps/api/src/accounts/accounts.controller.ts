@@ -50,13 +50,8 @@ export class AccountsController {
 
   @Post('qishui/qr/:key/verification')
   @Header('Cache-Control', 'no-store')
-  verifyQishuiQr(@CurrentUser() user: AuthUser, @Param('key') key: string, @Body() dto: QishuiQrVerificationDto) {
-    if (dto.action === 'submit_sms') {
-      if (!dto.code) throw new BadRequestException('请输入 6 位短信验证码。');
-      return this.tuneweave.verifyQr(user.sub, key, { action: dto.action, code: dto.code });
-    }
-    if (dto.code !== undefined) throw new BadRequestException('当前操作不需要验证码。');
-    return this.tuneweave.verifyQr(user.sub, key, { action: dto.action });
+  verifyQishuiQr(@CurrentUser() user: AuthUser, @Param('key') key: string, @Body() _dto: QishuiQrVerificationDto) {
+    return this.tuneweave.verifyQr(user.sub, key);
   }
 
   @Post('netease/oauth/start')
