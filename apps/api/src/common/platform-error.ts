@@ -9,6 +9,7 @@ export class PlatformError extends Error {
   constructor(
     public readonly code: PlatformErrorCode,
     message: string,
+    public readonly upstreamStatus?: number,
   ) {
     super(message);
     this.name = 'PlatformError';

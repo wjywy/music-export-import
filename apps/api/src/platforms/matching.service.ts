@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Platform } from '../common/platforms';
 import { PlatformError } from '../common/platform-error';
-import { SearchHit } from './adapter.interface';
+import { SearchHit, SearchOptions } from './adapter.interface';
 import { PlatformRegistry } from './registry.service';
 
 export interface MatchInput {
@@ -126,7 +126,7 @@ export function scoreCandidate(
 export class MatchingService {
   constructor(private readonly registry: PlatformRegistry) {}
 
-  async best(platform: Platform, item: MatchInput, threshold = 0.7): Promise<MatchOutcome> {
+  async best(platform: Platform, item: MatchInput, threshold = 0.7, options?: SearchOptions): Promise<MatchOutcome> {
     const adapter = this.registry.get(platform);
     const queries = [`${item.title} ${item.artist}`.trim()];
     if (normalize(item.title) && normalize(item.title) !== normalize(queries[0])) {
@@ -136,7 +136,14 @@ export class MatchingService {
     let best: SearchHit | null = null;
     let bestScore = 0;
     for (const query of queries) {
-      const hits = await adapter.search(query, 8);
+      let hits: SearchHit[];
+      try {
+        hits = await adapter.search(query, 8, options);
+      } catch (error) {
+        // A failed title-only refinement should not discard a usable first result.
+        if (platform === 'qq' && error instanceof PlatformError && best && bestScore >= threshold) break;
+        throw error;
+      }
       for (const hit of hits) {
         const score = scoreCandidate(item, hit, platform);
         if (score > bestScore) {

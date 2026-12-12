@@ -14,7 +14,7 @@ interface CallerCredential {
 interface Envelope<T> {
   ok: boolean;
   data?: T;
-  error?: { code?: string; details?: { write_outcome?: string; challenge_consumed?: boolean } };
+  error?: { code?: string; retryable?: boolean; details?: { write_outcome?: string; challenge_consumed?: boolean } };
   meta?: { caller_credential?: CallerCredential };
 }
 
@@ -24,6 +24,7 @@ export class TuneWeaveError extends HttpException {
     public readonly providerCode?: string,
     public readonly unconfirmed = false,
     public readonly challengeConsumed = false,
+    public readonly retryable?: boolean,
   ) {
     super(
       unconfirmed ? '平台写入结果暂未确认，请先到目标 App 核对歌单。'
@@ -122,7 +123,8 @@ export class TuneWeaveClient {
         result.error?.details?.write_outcome === 'unconfirmed' || result.ok ||
         (result.error == null && response.status >= 500)
       );
-      throw new TuneWeaveError(status, code, unconfirmed, result.error?.details?.challenge_consumed === true);
+      throw new TuneWeaveError(status, code, unconfirmed, result.error?.details?.challenge_consumed === true,
+        result.error?.retryable);
     }
     return result.data;
   }

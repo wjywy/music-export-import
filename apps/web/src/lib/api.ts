@@ -90,7 +90,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     } catch {
       payload = null;
     }
-    if (response.status === 401 && auth && token) {
+    if (response.status === 401 && payload?.code !== 'AUTH_REQUIRED' && auth && token) {
       window.dispatchEvent(new CustomEvent('dukou:unauthorized'));
     }
     throw new ApiError(
@@ -107,7 +107,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     } catch (error) {
       if (signal?.aborted) throw error;
       if (error instanceof PushStreamError) {
-        if (error.status === 401 && auth && token) window.dispatchEvent(new CustomEvent('dukou:unauthorized'));
+        // The app session already passed the guard before streaming. A later 401 is from the music service.
         throw new ApiError(error.message, error.status);
       }
       throw new ApiError('进度连接中断，迁移可能仍在进行，请先到目标平台查看歌单。', 0);

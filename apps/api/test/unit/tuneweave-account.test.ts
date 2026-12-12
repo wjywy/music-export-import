@@ -437,3 +437,41 @@ test('Soda reuses hits and short-lived misses only for the same account connecti
   await service.push('alice', 'qishui', playlist);
   assert.equal(searchCount, 11);
 });
+
+test('Kuwo retries the timed-out GET once, without repeating playlist creation', async (t) => {
+  let searches = 0;
+  const { service, requests, connect } = await setup(t, (request, body, response) => {
+    if (request.url?.startsWith('/v1/search?')) {
+      assert.equal(request.method, 'GET');
+      if (++searches === 1) {
+        response.statusCode = 504;
+        response.end(JSON.stringify({ ok: false, error: { code: 'upstream_timeout', retryable: true } }));
+        return;
+      }
+      return [{ type: 'track', data: {
+        id: '1', platform: 'kuwo', name: '歌曲1', artists: [{ name: '歌手' }], duration_ms: 180_000,
+      } }];
+    }
+    assert.equal(request.url, '/v1/playlists');
+    assert.equal(request.method, 'POST');
+    assert.equal(body.visibility, 'public');
+    response.statusCode = 502;
+    response.end(JSON.stringify({ ok: false, error: { code: 'upstream_error', retryable: false } }));
+  });
+  await connect('kuwo');
+  await assert.rejects(service.push('alice', 'kuwo', detail(undefined, 1), undefined, true), /平台暂时/);
+  assert.equal(searches, 2);
+  assert.equal(requests[0], requests[1]);
+  assert.equal(requests.filter(path => path === '/v1/playlists').length, 1);
+});
+
+test('Kuwo never retries a non-retryable timeout or writes when the search failed', async (t) => {
+  const { service, requests, connect } = await setup(t, (request, _body, response) => {
+    assert.equal(request.method, 'GET');
+    response.statusCode = 504;
+    response.end(JSON.stringify({ ok: false, error: { code: 'upstream_timeout', retryable: false } }));
+  });
+  await connect('kuwo');
+  await assert.rejects(service.push('alice', 'kuwo', detail(), undefined, true), /平台暂时/);
+  assert.equal(requests.length, 1);
+});

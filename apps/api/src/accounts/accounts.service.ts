@@ -129,9 +129,11 @@ export class AccountsService {
         !item.matches.some((entry) => entry.platform === platform && entry.status === 'missing');
       const pendingItems = detail.items.filter(pending);
       if (pendingItems.length) {
+        const search = platform === 'qq' ? await this.qq.searchOptions(userId) : undefined;
         report?.('matching', 0, pendingItems.length);
         try {
           await this.playlists.match(playlistId, userId, platform, undefined, {
+            search,
             itemIds: pendingItems.map((item) => item.id),
             onProgress: (completed, total) => report?.('matching', completed, total),
           });

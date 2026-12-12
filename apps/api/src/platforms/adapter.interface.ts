@@ -38,11 +38,16 @@ export interface FetchPlaylistOptions {
   cookie?: string;
 }
 
+export interface SearchOptions {
+  /** Owner-bound catalog lookup, available only during a connected QQ transfer. */
+  qqCatalog?: (query: string, limit: number) => Promise<{ status: number; body: Record<string, unknown> }>;
+}
+
 export interface PlatformAdapter {
   readonly platform: Platform;
   readonly meta: PlatformMeta;
   parse(url: string): ParsedRef | null;
   fetchPlaylist(ref: ParsedRef, options?: FetchPlaylistOptions): Promise<RemotePlaylist>;
-  search(query: string, limit: number): Promise<SearchHit[]>;
+  search(query: string, limit: number, options?: SearchOptions): Promise<SearchHit[]>;
   searchUrl(query: string): string;
 }

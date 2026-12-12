@@ -1,6 +1,7 @@
 import { HttpException, Logger } from '@nestjs/common';
 import type { Response } from 'express';
 import { PlatformError } from './platform-error';
+import { Platform } from './platforms';
 
 export type PushStage = 'preparing' | 'matching' | 'resolving' | 'creating' | 'writing' | 'verifying' | 'done';
 export type ReportPushProgress = (stage: PushStage, completed: number, total: number) => void;
@@ -15,6 +16,7 @@ export async function respondToPush<T>(
   response: Response,
   accept: string | undefined,
   work: (report?: ReportPushProgress) => Promise<T>,
+  platform: Platform | 'unknown' = 'unknown',
 ): Promise<void> {
   response.setHeader('Cache-Control', 'no-store');
   if (!accept?.includes('text/event-stream')) {
@@ -31,7 +33,9 @@ export async function respondToPush<T>(
     if (!response.destroyed && !response.writableEnded) response.write(`data: ${JSON.stringify(event)}\n\n`);
   };
   let percent = 0;
+  let lastStage: PushStage = 'preparing';
   const report: ReportPushProgress = (stage, completed, total) => {
+    lastStage = stage;
     const [start, end] = ranges[stage];
     const ratio = total > 0 ? Math.min(1, Math.max(0, completed / total)) : 0;
     percent = Math.max(percent, Math.round(start + (end - start) * ratio));
@@ -46,11 +50,15 @@ export async function respondToPush<T>(
     const result = await work(report);
     const unverified = result && typeof result === 'object' && 'unverified' in result &&
       typeof result.unverified === 'number' && result.unverified > 0;
-    const incomplete = result && typeof result === 'object' && (
-      ('failed' in result && typeof result.failed === 'number' && result.failed > 0) ||
-      ('playlistId' in result && result.playlistId === '')
-    );
-    if (!unverified && !incomplete) report('done', 1, 1);
+    const failed = result && typeof result === 'object' && 'failed' in result &&
+      typeof result.failed === 'number' && result.failed > 0;
+    const empty = result && typeof result === 'object' && 'playlistId' in result && result.playlistId === '';
+    if (!unverified && !failed && !empty) report('done', 1, 1);
+    if (unverified || failed) {
+      new Logger('Push').warn(
+        `push_issue platform=${platform} stage=${lastStage} outcome=${unverified ? 'unverified' : 'incomplete'} status=200`,
+      );
+    }
     send({ type: 'result', result });
   } catch (error) {
     let status = 500, message = '服务器出了点问题，请稍后重试。';
@@ -61,8 +69,10 @@ export async function respondToPush<T>(
       const body = error.getResponse();
       const raw = typeof body === 'string' ? body : (body as { message?: string | string[] }).message;
       message = (Array.isArray(raw) ? raw[0] : raw) || error.message;
-    } else {
-      new Logger('Push').error('Unexpected playlist write failure');
+    }
+    // Nginx sees HTTP 200 after the SSE headers are flushed, even on a later failure.
+    if (status >= 500 || status === 429) {
+      new Logger('Push').warn(`push_issue platform=${platform} stage=${lastStage} outcome=error status=${status}`);
     }
     send({ type: 'error', status, message });
   } finally {

@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -13,7 +14,7 @@ import { TrackAlias } from '../common/entities/track-alias.entity';
 import { TrackMatch } from '../common/entities/track-match.entity';
 import { describeError, PlatformError } from '../common/platform-error';
 import { Platform, PLATFORM_META } from '../common/platforms';
-import { ParsedRef, RemotePlaylist } from '../platforms/adapter.interface';
+import { ParsedRef, RemotePlaylist, SearchOptions } from '../platforms/adapter.interface';
 import { MatchingService, normalize } from '../platforms/matching.service';
 import { PlatformRegistry } from '../platforms/registry.service';
 import {
@@ -440,7 +441,11 @@ export class PlaylistsService {
     userId: string,
     platform: Platform,
     threshold = 0.7,
-    options: { itemIds?: readonly string[]; onProgress?: (completed: number, total: number) => void } = {},
+    options: {
+      itemIds?: readonly string[];
+      onProgress?: (completed: number, total: number) => void;
+      search?: SearchOptions;
+    } = {},
   ): Promise<{ platform: Platform; total: number; matched: number; message: string }> {
     if (platform !== 'netease' && platform !== 'qq' && platform !== 'apple' && platform !== 'kugou') {
       throw new BadRequestException(
@@ -450,7 +455,8 @@ export class PlaylistsService {
     const effectiveThreshold =
       platform === 'apple' || platform === 'kugou' ? Math.max(threshold, 0.72) : threshold;
     await this.getEntity(id, userId);
-    await this.matcher.probe(platform);
+    // QQ has two search backends. A synthetic search must not gate the entire playlist.
+    if (platform !== 'qq') await this.matcher.probe(platform);
 
     const savedItems = await this.items.find({ where: { playlistId: id }, order: { position: 'ASC' } });
     const selected = options.itemIds ? new Set(options.itemIds) : null;
@@ -471,7 +477,8 @@ export class PlaylistsService {
     );
 
     let completed = 0;
-    const outcomes = await mapLimit(items, 8, async (item) => {
+    let blocked: PlatformError | undefined;
+    const outcomes = await mapLimit(items, platform === 'qq' ? 3 : 8, async (item) => {
       try {
         const current = existingByItem.get(item.id);
         if (current?.source === 'manual') {
@@ -484,13 +491,18 @@ export class PlaylistsService {
           return { item, current: current ?? null, alias, result: null, preserved: false, error: null };
         }
         try {
+          if (blocked) throw blocked;
           const result = await this.matcher.best(
             platform,
             { title: item.title, artist: item.artist, durationMs: item.durationMs },
             effectiveThreshold,
+            options.search,
           );
           return { item, current: current ?? null, alias: null, result, preserved: false, error: null };
         } catch (error) {
+          // An expired account only blocks this batch, never another user's catalog.
+          if (platform === 'qq' && error instanceof PlatformError &&
+            (error.code === 'AUTH_REQUIRED' || error.code === 'RATE_LIMITED')) blocked = error;
           return { item, current: current ?? null, alias: null, result: null, preserved: false, error };
         }
       } finally {
@@ -500,8 +512,17 @@ export class PlaylistsService {
 
     const failures = outcomes.filter((outcome) => outcome.error);
     const searched = outcomes.filter((outcome) => !outcome.preserved && !outcome.alias);
+    if (failures.length) {
+      const error = failures[0].error;
+      const code = error instanceof PlatformError ? error.code : 'UNEXPECTED';
+      const upstream = error instanceof PlatformError ? error.upstreamStatus : undefined;
+      new Logger('Matching').warn(
+        `match_failure platform=${platform} code=${code} upstream=${upstream ?? 0} failed=${failures.length} total=${searched.length}`,
+      );
+    }
     if (searched.length > 0 && failures.length === searched.length) {
       const first = failures[0]?.error;
+      if (platform === 'qq' && first instanceof PlatformError) throw blocked ?? first;
       throw new PlatformError('UNAVAILABLE', describeError(first));
     }
 

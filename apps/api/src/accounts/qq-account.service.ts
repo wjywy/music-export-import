@@ -5,10 +5,11 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { createHash } from 'node:crypto';
 import { Repository } from 'typeorm';
 import { PlatformCredential } from '../common/entities/platform-credential.entity';
+import type { SearchOptions } from '../platforms/adapter.interface';
 import { CredentialCipher } from '../platforms/credential-cipher.service';
+import { callQQ, searchQQCatalog } from '../platforms/qq-client';
 import type { PlaylistDetail } from '../playlists/playlists.service';
 import type { ReportPushProgress } from '../common/push-progress';
 import { TransferTracks } from '../common/transfer-tracks';
@@ -30,25 +31,6 @@ interface QQSession {
   token: string;
   nickname: string | null;
 }
-
-interface QQResponse {
-  status: number;
-  body: Record<string, unknown>;
-  setCookie: string | null;
-}
-
-interface QQEnv {
-  QQ_SESSION_SECRET: string;
-  QQ_PTLOGIN_HTTP_ENABLED: string;
-}
-
-interface QQServerless {
-  handleRequest(request: Request, env?: QQEnv): Promise<Response>;
-}
-
-// The package uses an exports map that this CommonJS tsconfig cannot resolve.
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const qqServerless = require('@yakult-green-tea/qq-music-api/serverless') as QQServerless;
 
 const QR_TTL_MS = 5 * 60_000;
 const TRACK_BATCH = 100;
@@ -83,7 +65,7 @@ export class QqAccountService {
   }
 
   async startQr(): Promise<AccountQr> {
-    const keyResponse = await this.call('/login/qr/key?channel=qq');
+    const keyResponse = await callQQ('/login/qr/key?channel=qq');
     const key = (keyResponse.body.data as { unikey?: string } | undefined)?.unikey;
     if (!key) {
       throw new BadGatewayException(
@@ -92,7 +74,7 @@ export class QqAccountService {
       );
     }
 
-    const qrResponse = await this.call(
+    const qrResponse = await callQQ(
       `/login/qr/create?key=${encodeURIComponent(key)}`,
     );
     const data = qrResponse.body.data as
@@ -112,7 +94,7 @@ export class QqAccountService {
   }
 
   async checkQr(userId: string, key: string): Promise<AccountQrStatus> {
-    const response = await this.call(
+    const response = await callQQ(
       `/login/qr/check?key=${encodeURIComponent(key)}`,
     );
     const body = response.body as {
@@ -145,6 +127,12 @@ export class QqAccountService {
     return { ok: true };
   }
 
+  // Bind a connected search to this migration only. Never keep a session on a singleton adapter.
+  async searchOptions(userId: string): Promise<SearchOptions> {
+    const { token } = await this.readSession(userId);
+    return { qqCatalog: (query, limit) => searchQQCatalog(query, limit, token) };
+  }
+
   async push(
     userId: string,
     detail: PlaylistDetail,
@@ -170,7 +158,7 @@ export class QqAccountService {
     const mark = (ids: string[], reason: Parameters<TransferTracks['mark']>[1]) =>
       transfer.mark(ids.map((id) => byId.get(id)!), reason);
     report?.('creating', 0, 1);
-    const create = await this.call(
+    const create = await callQQ(
       '/user/playlist/create',
       {
         method: 'POST',
@@ -200,7 +188,7 @@ export class QqAccountService {
     report?.('writing', 0, numericIds.length);
 
     for (const chunk of chunkArray(numericIds, TRACK_BATCH)) {
-      const response = await this.call(
+      const response = await callQQ(
         '/user/playlist/tracks',
         {
           method: 'POST',
@@ -278,7 +266,7 @@ export class QqAccountService {
     let completed = direct.length;
     report?.('resolving', completed, mids.length);
     for (const chunk of chunkArray(needResolve, RESOLVE_BATCH)) {
-      const response = await this.call(
+      const response = await callQQ(
         '/song/batch',
         {
           method: 'POST',
@@ -305,7 +293,7 @@ export class QqAccountService {
 
   private async fetchProfile(token: string): Promise<{ nickname: string | null }> {
     try {
-      const response = await this.call('/login/status', undefined, token);
+      const response = await callQQ('/login/status', undefined, token);
       const data = response.body.data as
         | {
             profile?: {
@@ -328,46 +316,6 @@ export class QqAccountService {
     } catch {
       return { nickname: null };
     }
-  }
-
-  private async call(
-    path: string,
-    init?: RequestInit,
-    token?: string,
-  ): Promise<QQResponse> {
-    const headers = new Headers(init?.headers);
-    if (token) headers.set('x-qq-session', token);
-    const request = new Request(`http://dukou.local${path}`, {
-      ...init,
-      headers,
-    });
-    const response = await qqServerless.handleRequest(request, this.env());
-    const text = await response.text();
-    let body: Record<string, unknown> = {};
-    if (text) {
-      try {
-        body = JSON.parse(text) as Record<string, unknown>;
-      } catch {
-        body = { message: text.slice(0, 200) };
-      }
-    }
-    return {
-      status: response.status,
-      body,
-      setCookie: response.headers.get('set-cookie'),
-    };
-  }
-
-  private env(): QQEnv {
-    const base =
-      process.env.QQ_SESSION_SECRET?.trim() ||
-      process.env.CREDENTIALS_SECRET?.trim() ||
-      process.env.JWT_SECRET?.trim() ||
-      'dukou-development-secret';
-    return {
-      QQ_SESSION_SECRET: createHash('sha256').update(base).digest('hex'),
-      QQ_PTLOGIN_HTTP_ENABLED: '1',
-    };
   }
 
   private async saveSession(userId: string, session: QQSession): Promise<void> {

@@ -124,6 +124,6 @@ export class PushController {
     @Res() response: Response,
   ) {
     return respondToPush(response, accept, (report) =>
-      this.accounts.push(user.sub, id, dto.platform, dto.name, report, dto.confirmPublic, dto.resumeEmpty));
+      this.accounts.push(user.sub, id, dto.platform, dto.name, report, dto.confirmPublic, dto.resumeEmpty), dto.platform);
   }
 }

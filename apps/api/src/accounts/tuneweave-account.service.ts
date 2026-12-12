@@ -1,5 +1,5 @@
 import {
-  BadGatewayException, BadRequestException, ConflictException, Injectable,
+  BadGatewayException, BadRequestException, ConflictException, Injectable, Logger,
   ServiceUnavailableException, UnauthorizedException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -566,7 +566,20 @@ export class TuneWeaveAccountService {
       await accountSearch;
       if (failure) throw failure.error;
     } else {
-      for (const [, indices] of pending) complete(indices, (await lookup(indices))?.id);
+      // Only public Kuwo search GETs can be replayed. A timed-out write may have succeeded.
+      for (const [, indices] of pending) {
+        let candidate;
+        try {
+          candidate = await lookup(indices);
+        } catch (error) {
+          if (!(error instanceof TuneWeaveError) || error.getStatus() !== 502 ||
+            error.providerCode !== 'upstream_timeout' || error.retryable === false) throw error;
+          new Logger('KuwoSearch').warn('kuwo_search action=retry code=upstream_timeout');
+          await delay(350);
+          candidate = await lookup(indices);
+        }
+        complete(indices, candidate?.id);
+      }
     }
 
     const transfer = new TransferTracks();

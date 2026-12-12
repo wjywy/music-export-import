@@ -85,3 +85,23 @@ test('an unverified result retains its destination without reporting 100 percent
   assert.equal(events.at(-1).type, 'result');
   assert.equal(events.at(-1).result.unverified, 3);
 });
+
+test('SSE operational logs identify the stage and outcome without credentials, titles or messages', async (t) => {
+  const { Logger } = await import('@nestjs/common');
+  const { PlatformError } = await import('../../src/common/platform-error');
+  const logs: string[] = [];
+  t.mock.method(Logger.prototype, 'warn', (message: string) => logs.push(message));
+  const response = { setHeader() {}, status() { return this; }, set() {}, flushHeaders() {}, write() {}, end() {} };
+  await respondToPush(response as never, 'text/event-stream', async (report) => {
+    report?.('matching', 0, 120);
+    throw new PlatformError('UNAVAILABLE', 'private title and token', 500);
+  }, 'qq');
+  await respondToPush(response as never, 'text/event-stream', async (report) => {
+    report?.('writing', 0, 120);
+    return { unverified: 10, name: 'private title' };
+  }, 'kuwo');
+  assert.deepEqual(logs, [
+    'push_issue platform=qq stage=matching outcome=error status=502',
+    'push_issue platform=kuwo stage=writing outcome=unverified status=200',
+  ]);
+});

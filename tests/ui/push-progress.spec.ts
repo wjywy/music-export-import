@@ -36,7 +36,7 @@ async function openMigration(page: Page, url: string, start = true, connected = 
   target = '网易云音乐') {
   await page.route('**/api/accounts', (route) => route.fulfill({ json: { accounts: [
     { platform: 'netease', connected: connected(), nickname: '进度测试' },
-    { platform: 'qq', connected: false },
+    { platform: 'qq', connected: target === 'QQ 音乐' && connected() },
     { platform: 'qishui', available: true, connected: target === '汽水音乐' },
   ] } }));
   await page.route('**/api/playlists/*/push', (route) => route.continue({ url }));
@@ -50,6 +50,24 @@ async function openMigration(page: Page, url: string, start = true, connected = 
   if (start) await dialog.getByRole('button', { name: /一键迁移/ }).click();
   return dialog;
 }
+
+test('QQ catalog authorization failures keep the Dukou login and the migration dialog', async ({ page }) => {
+  const stream = await progressServer();
+  try {
+    const dialog = await openMigration(page, stream.url, true, undefined, 'QQ 音乐');
+    await stream.ready;
+    stream.progress('matching', 0, 120, 5);
+    stream.event({ type: 'error', status: 401, message: '请重新连接 QQ 音乐。' });
+    stream.end();
+    await expect(dialog.getByText('请重新连接 QQ 音乐。')).toBeVisible();
+    await page.route('**/api/playlists/*/match', (route) => route.fulfill({
+      status: 401, json: { code: 'AUTH_REQUIRED', message: 'QQ 音乐需要重新授权。' },
+    }));
+    await dialog.getByRole('button', { name: '重新匹配' }).click();
+    await expect(dialog.getByText('QQ 音乐需要重新授权。')).toBeVisible();
+    expect(await page.evaluate(() => Boolean(localStorage.getItem('dukou.token')))).toBe(true);
+  } finally { stream.close(); }
+});
 
 test('QR status retries a transient error and continues immediately after phone confirmation', async ({ page }) => {
   const stream = await progressServer();

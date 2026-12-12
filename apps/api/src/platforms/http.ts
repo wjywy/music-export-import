@@ -34,6 +34,7 @@ async function rawFetch(url: string, opts: FetchOptions): Promise<Response> {
 
 export async function fetchJson<T>(url: string, opts: FetchOptions = {}): Promise<T> {
   const response = await rawFetch(url, opts);
+  if (!response.ok) void response.body?.cancel().catch(() => {});
   if (response.status === 401 || response.status === 403) {
     throw new PlatformError('AUTH_REQUIRED', '该平台要求登录凭证，请在服务端配置 Cookie 后重试。');
   }
@@ -41,10 +42,10 @@ export async function fetchJson<T>(url: string, opts: FetchOptions = {}): Promis
     throw new PlatformError('RATE_LIMITED', '请求过于频繁，已被平台限流，请稍后重试。');
   }
   if (!response.ok) {
-    throw new PlatformError('UNAVAILABLE', `平台返回 ${response.status}，请稍后重试。`);
+    throw new PlatformError('UNAVAILABLE', `平台返回 ${response.status}，请稍后重试。`, response.status);
   }
-  const text = await response.text();
   try {
+    const text = await response.text();
     return JSON.parse(text) as T;
   } catch {
     throw new PlatformError('UNAVAILABLE', '平台返回的内容无法解析，可能需要登录凭证。');

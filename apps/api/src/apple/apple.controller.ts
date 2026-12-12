@@ -46,7 +46,7 @@ export class AppleController {
   @Post('playlists/:id/push')
   push(@CurrentUser() user: AuthUser, @Param('id') id: string,
     @Headers('accept') accept: string | undefined, @Res() response: Response) {
-    return respondToPush(response, accept, (report) => this.apple.pushPlaylist(user.sub, id, report));
+    return respondToPush(response, accept, (report) => this.apple.pushPlaylist(user.sub, id, report), 'apple');
   }
 
   @Post('playlists/:id/soundiiz')
