@@ -20,6 +20,8 @@ PUSH = re.compile(r'push_issue platform=' + PLATFORM +
 MATCH = re.compile(r'match_failure platform=' + PLATFORM +
                    r' code=(UNAVAILABLE|AUTH_REQUIRED|RATE_LIMITED|UNEXPECTED) upstream=(\d{1,3})\b')
 SEARCH = re.compile(r'qq_search action=(pause|fallback) code=(UNAVAILABLE|RATE_LIMITED) upstream=(\d{1,3})\b')
+CHECK = re.compile(r'write_check platform=(kuwo|qishui) outcome=(confirmed|unverified)\b')
+RESULT = re.compile(r'push_result platform=' + PLATFORM + r' outcome=(written|empty|authorization)\b')
 ANSI = re.compile(r'\x1b\[[\d;]*m')
 
 
@@ -49,6 +51,12 @@ def classify(service, raw):
         elif re.search(r'\[(?:emerg|alert|crit|error)\]', line):
             return 'review', 'web.nginx_error'
     elif service == 'api':
+        result = RESULT.search(line)
+        if result:
+            return 'info', 'push.{}.{}'.format(*result.groups())
+        check = CHECK.search(line)
+        if check:
+            return ('info' if check[2] == 'confirmed' else 'review'), 'write_check.{}.{}'.format(*check.groups())
         for pattern, prefix in ((PUSH, 'push'), (MATCH, 'match'), (SEARCH, 'qq_search')):
             found = pattern.search(line)
             if found:
@@ -73,8 +81,12 @@ def classify(service, raw):
             if status:
                 provider = re.search(r'\b(soda|kuwo)\b', line)
                 method = re.search(r'\bmethod=(GET|PUT|POST)\b', line)
-                return 'review', 'tuneweave.{}.{}.{}'.format(
-                    provider[1] if provider else 'unknown', method[1] if method else 'other', status[1])
+                endpoint = re.search(r'/v1/(search|auth|playlists)\b', line)
+                route_name = endpoint[1] if endpoint else 'other'
+                if route_name == 'playlists' and '/tracks' in line:
+                    route_name = 'order' if '/tracks/order' in line else 'tracks'
+                return 'review', 'tuneweave.{}.{}.{}.{}'.format(
+                    provider[1] if provider else 'unknown', route_name, method[1] if method else 'other', status[1])
         elif re.search(r'(?i)\b(?:panic|fatal|out of memory|segmentation fault)\b', line):
             return 'review', 'tuneweave.fatal'
         elif re.search(r'\bERROR\b', line):

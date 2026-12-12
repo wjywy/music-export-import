@@ -16,6 +16,8 @@ class ProductionChecks(unittest.TestCase):
         self.assertIsNone(classify('web', '"POST /api/playlists/:id/push HTTP/1.1" 200 303'))
 
     def test_stream_errors_and_match_failures_are_actionable(self):
+        self.assertEqual(classify('api', 'push_result platform=qq outcome=written added=12'),
+                         ('info', 'push.qq.written'))
         self.assertEqual(classify('api', 'WARN push_issue platform=qq stage=matching outcome=error status=502'),
                          ('review', 'push.qq.matching.error.502'))
         self.assertEqual(classify('api', 'match_failure platform=qq code=UNAVAILABLE upstream=500 failed=120 total=120'),
@@ -28,7 +30,13 @@ class ProductionChecks(unittest.TestCase):
 
     def test_provider_database_and_kernel_events(self):
         self.assertEqual(classify('tuneweave', 'ERROR HTTP request method=GET /v1/search?q=secret status=504 provider="kuwo"'),
-                         ('review', 'tuneweave.kuwo.GET.504'))
+                         ('review', 'tuneweave.kuwo.search.GET.504'))
+        self.assertEqual(classify('tuneweave', 'ERROR HTTP request method=POST route=/v1/playlists/:id/tracks status=502 platform=kuwo'),
+                         ('review', 'tuneweave.kuwo.tracks.POST.502'))
+        self.assertEqual(classify('api', 'write_check platform=kuwo outcome=confirmed confirmed=100 total=100'),
+                         ('info', 'write_check.kuwo.confirmed'))
+        self.assertEqual(classify('api', 'write_check platform=kuwo outcome=unverified confirmed=0 total=1'),
+                         ('review', 'write_check.kuwo.unverified'))
         self.assertEqual(classify('mysql', '[ERROR] no space left on device'),
                          ('review', 'mysql.error'))
         self.assertEqual(classify('kernel', 'Out of memory: Killed process 1 (mysqld)'),

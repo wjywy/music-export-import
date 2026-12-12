@@ -58,6 +58,9 @@ export async function respondToPush<T>(
       new Logger('Push').warn(
         `push_issue platform=${platform} stage=${lastStage} outcome=${unverified ? 'unverified' : 'incomplete'} status=200`,
       );
+    } else if (result && typeof result === 'object' && 'added' in result && typeof result.added === 'number') {
+      const outcome = !empty && result.added > 0 ? 'written' : 'empty';
+      new Logger('Push').log(`push_result platform=${platform} outcome=${outcome} added=${result.added}`);
     }
     send({ type: 'result', result });
   } catch (error) {
@@ -73,6 +76,8 @@ export async function respondToPush<T>(
     // Nginx sees HTTP 200 after the SSE headers are flushed, even on a later failure.
     if (status >= 500 || status === 429) {
       new Logger('Push').warn(`push_issue platform=${platform} stage=${lastStage} outcome=error status=${status}`);
+    } else if (status === 401 || status === 403) {
+      new Logger('Push').log(`push_result platform=${platform} outcome=authorization status=${status}`);
     }
     send({ type: 'error', status, message });
   } finally {

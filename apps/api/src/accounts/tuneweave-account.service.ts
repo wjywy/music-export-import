@@ -25,8 +25,9 @@ import { isCallerCredential, TUNEWEAVE_PROVIDER, TuneWeaveClient, TuneWeaveError
 const CHALLENGE_MS = 5 * 60_000;
 const MAX_PENDING = 128;
 const WRITE_TIMEOUT_MS = 130_000;
-const SODA_VERIFY_DELAYS_MS = [0, 1_000, 2_000];
-const SODA_VERIFY_TIMEOUT_MS = 8_000;
+const WRITE_BATCH_SIZE = 100;
+const VERIFY_DELAYS_MS = [0, 1_000, 2_000];
+const VERIFY_TIMEOUT_MS = 8_000;
 const SODA_PUBLIC_SEARCH_LIMIT = 4;
 const SODA_PUBLIC_TIMEOUT_MS = 8_000;
 const SODA_PUBLIC_MATCH_SCORE = 0.95;
@@ -391,7 +392,7 @@ export class TuneWeaveAccountService {
       }
       report?.('writing', 0, tracks.size);
       const targetRefs = [...tracks.keys()];
-      for (const refs of chunkArray(targetRefs, 100)) {
+      for (const refs of chunkArray(targetRefs, WRITE_BATCH_SIZE)) {
         try {
           const written = await this.client.request<ProviderWrite>(provider, `/v1/playlists/${provider}:${playlistId}/tracks`, {
             ...options(), body: { refs }, write: true, timeout: WRITE_TIMEOUT_MS,
@@ -408,20 +409,24 @@ export class TuneWeaveAccountService {
           const uncertain = !(error instanceof TuneWeaveError) || error.unconfirmed;
           let authExpired = error instanceof TuneWeaveError && error.getStatus() === 401;
           let remaining = refs;
-          if (platform === 'qishui' && uncertain && !authExpired) {
+          if (uncertain && !authExpired) {
             report?.('verifying', batchStart, tracks.size);
-            const verification = await this.verifySodaBatch(created.playlist_ref, refs, batchStart, options);
+            const verification = await this.verifyBatch(provider, created.playlist_ref, refs, batchStart, options);
             authExpired = verification.authExpired;
             remaining = refs.filter((ref) => !verification.confirmed.has(ref));
             result.added += verification.confirmed.size;
             report?.('verifying', result.added, tracks.size);
+            new Logger('WriteVerification').log(
+              `write_check platform=${platform} outcome=${remaining.length ? 'unverified' : 'confirmed'}` +
+              ` confirmed=${verification.confirmed.size} total=${refs.length}`,
+            );
             if (!remaining.length) continue;
           }
           result.unverified = uncertain ? remaining.length : 0;
           result.failed = tracks.size - result.added - result.unverified;
           transfer.mark(remaining, result.unverified ? 'unverified' : 'write_failed');
           transfer.mark(targetRefs.slice(batchStart + refs.length), 'not_written');
-          result.warning = platform === 'qishui' && result.unverified
+          result.warning = result.unverified
             ? `有 ${result.unverified} 首歌曲的写入结果暂未确认。请到${label} App 核对「${playlistName}」。`
             : `歌单已创建，写入中途停止。请到${label} App 核对「${playlistName}」。`;
           if (authExpired) {
@@ -455,33 +460,39 @@ export class TuneWeaveAccountService {
     });
   }
 
-  private async verifySodaBatch(
+  private async verifyBatch(
+    provider: TuneWeaveProvider,
     playlistRef: string,
     refs: string[],
     offset: number,
     options: () => AccountRequestOptions,
   ): Promise<{ confirmed: Set<string>; authExpired: boolean }> {
-    // Soda appends each batch after the tracks already confirmed in this migration.
-    const path = `/v1/playlists/${playlistRef}/tracks?limit=${refs.length}&offset=${offset}`;
+    // Soda appends. Kuwo controls insertion order, so look at both ends of the new playlist.
+    // A count or a partial page is never evidence that any missing ID was written.
+    const offsets = provider === 'kuwo' && offset > 0 ? [0, offset] : [offset];
+    const limit = provider === 'kuwo' ? WRITE_BATCH_SIZE : refs.length;
     const expected = new Set(refs);
     let confirmed = new Set<string>();
-    for (const wait of SODA_VERIFY_DELAYS_MS) {
+    for (const wait of VERIFY_DELAYS_MS) {
       if (wait) await delay(wait);
+      const observed = new Set<string>();
       try {
-        const tracks = await this.client.request<(Pick<ProviderTrack, 'id' | 'platform'> & { ref: string })[]>(
-          'soda', path, { ...options(), timeout: SODA_VERIFY_TIMEOUT_MS },
-        );
-        if (!Array.isArray(tracks)) continue;
-        confirmed = new Set<string>();
-        for (const track of tracks) {
-          if (track?.platform === 'soda' && trackId(track.id) && track.ref === `soda:${track.id}` && expected.has(track.ref)) {
-            confirmed.add(track.ref);
+        for (const start of offsets) {
+          const path = `/v1/playlists/${playlistRef}/tracks?limit=${limit}&offset=${start}`;
+          const tracks = await this.client.request<(Pick<ProviderTrack, 'id' | 'platform'> & { ref: string })[]>(
+            provider, path, { ...options(), timeout: VERIFY_TIMEOUT_MS },
+          );
+          if (!Array.isArray(tracks)) continue;
+          for (const track of tracks) {
+            if (track?.platform === provider && trackId(track.id) &&
+                track.ref === `${provider}:${track.id}` && expected.has(track.ref)) observed.add(track.ref);
           }
+          confirmed = observed;
+          if (confirmed.size === refs.length) return { confirmed, authExpired: false };
         }
-        if (confirmed.size === refs.length) break;
       } catch (error) {
         if (error instanceof TuneWeaveError && error.getStatus() === 401) return { confirmed, authExpired: true };
-        if (error instanceof ConflictException) break;
+        if (error instanceof ConflictException || (error instanceof TuneWeaveError && error.getStatus() === 429)) break;
       }
     }
     return { confirmed, authExpired: false };

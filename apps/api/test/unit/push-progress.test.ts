@@ -91,6 +91,7 @@ test('SSE operational logs identify the stage and outcome without credentials, t
   const { PlatformError } = await import('../../src/common/platform-error');
   const logs: string[] = [];
   t.mock.method(Logger.prototype, 'warn', (message: string) => logs.push(message));
+  t.mock.method(Logger.prototype, 'log', (message: string) => logs.push(message));
   const response = { setHeader() {}, status() { return this; }, set() {}, flushHeaders() {}, write() {}, end() {} };
   await respondToPush(response as never, 'text/event-stream', async (report) => {
     report?.('matching', 0, 120);
@@ -100,8 +101,16 @@ test('SSE operational logs identify the stage and outcome without credentials, t
     report?.('writing', 0, 120);
     return { unverified: 10, name: 'private title' };
   }, 'kuwo');
+  await respondToPush(response as never, 'text/event-stream', async () => ({
+    added: 12, playlistId: 'private-id', url: 'private-url',
+  }), 'qq');
+  await respondToPush(response as never, 'text/event-stream', async () => {
+    throw new UnauthorizedException('private account');
+  }, 'qq');
   assert.deepEqual(logs, [
     'push_issue platform=qq stage=matching outcome=error status=502',
     'push_issue platform=kuwo stage=writing outcome=unverified status=200',
+    'push_result platform=qq outcome=written added=12',
+    'push_result platform=qq outcome=authorization status=401',
   ]);
 });
