@@ -601,3 +601,105 @@ test('Kuwo stops verification on 429, leaving uncertain tracks for manual review
   assert.equal(result.unverified, 1);
   assert.equal(requests.length, 3);
 });
+
+test('Kuwo switches to the same public playlist after an account snapshot 502 and keeps credentials scoped', async (t) => {
+  const batches: string[][] = [];
+  const reads: (string | undefined)[] = [];
+  const { service, connect, requests } = await setup(t, (request, body, response) => {
+    const token = request.headers['x-tuneweave-credential'] as string | undefined;
+    if (request.url === '/v1/playlists') {
+      assert.equal(body.visibility, 'public');
+      return { playlist_ref: 'kuwo:80', playlist: { id: '80', name: body.name, track_count: 0 } };
+    }
+    if (request.method === 'GET') {
+      assert.equal(request.url, '/v1/playlists/kuwo:80/tracks?limit=100&offset=0');
+      reads.push(token);
+      if (token) {
+        response.setHeader('x-tuneweave-updated-credential', 'kuwo=twc1_rotated');
+        response.statusCode = 502;
+        response.end(JSON.stringify({ ok: false, error: { code: 'upstream_error', retryable: false } }));
+        return;
+      }
+      response.setHeader('x-tuneweave-updated-credential', 'kuwo=twc1_untrusted');
+      return kuwoTracks(batches[0]).reverse();
+    }
+    if (request.method === 'PUT') {
+      assert.equal(token, 'twc1_rotated');
+      assert.deepEqual(body.refs, batches.flat());
+      return { playlist_ref: 'kuwo:80', track_refs: body.refs };
+    }
+    batches.push(body.refs as string[]);
+    if (batches.length === 1) return uncertainKuwoWrite(response);
+    assert.equal(token, 'twc1_rotated');
+    return { playlist_ref: 'kuwo:80', item_refs: body.refs, cloud_track_count: 107 };
+  });
+  await connect('kuwo');
+  const result = await service.push('alice', 'kuwo', kuwoDetail(107), undefined, true);
+  assert.equal(result.added, 107);
+  assert.equal(result.failed, 0);
+  assert.deepEqual(reads, ['twc1_initial', undefined]);
+  assert.deepEqual(batches.map(batch => batch.length), [100, 7]);
+  assert.equal(new Set(batches.flat()).size, 107);
+  assert.equal(requests.filter(url => url === '/v1/playlists').length, 1);
+});
+
+test('a public Kuwo read failure never clears the account, repeats a write or confirms unrelated IDs', async (t) => {
+  let reads = 0;
+  const { service, connect, requests } = await setup(t, (request, body, response) => {
+    if (request.url === '/v1/playlists') {
+      return { playlist_ref: 'kuwo:80', playlist: { id: '80', name: body.name, track_count: 0 } };
+    }
+    if (request.method === 'POST') return uncertainKuwoWrite(response);
+    assert.equal(request.method, 'GET');
+    if (++reads === 1) {
+      response.statusCode = 502;
+      response.end(JSON.stringify({ ok: false, error: { code: 'upstream_timeout' } }));
+      return;
+    }
+    assert.equal(request.headers['x-tuneweave-credential'], undefined);
+    if (reads === 2) return kuwoTracks(['kuwo:2', 'kuwo:2', 'kuwo:3']);
+    response.statusCode = 401;
+    response.end(JSON.stringify({ ok: false, error: { code: 'authentication_required' } }));
+  });
+  await connect('kuwo');
+  const result = await service.push('alice', 'kuwo', kuwoDetail(2), undefined, true);
+  assert.equal(result.added, 1);
+  assert.equal(result.unverified, 1);
+  assert.equal(result.trackIssues?.[0].title, '歌曲1');
+  assert.equal(reads, 3);
+  assert.equal(requests.filter(url => url.endsWith('/tracks')).length, 1);
+  assert.equal((await service.status('alice', 'kuwo')).connected, true);
+});
+
+test('Kuwo keeps a rate-limited write pending and makes no further calls', async (t) => {
+  const { service, connect, requests } = await setup(t, (request, body, response) => {
+    if (request.url === '/v1/playlists') {
+      return { playlist_ref: 'kuwo:80', playlist: { id: '80', name: body.name, track_count: 0 } };
+    }
+    response.statusCode = 429;
+    response.end(JSON.stringify({ ok: false, error: { code: 'rate_limited', details: { write_outcome: 'unconfirmed' } } }));
+  });
+  await connect('kuwo');
+  const result = await service.push('alice', 'kuwo', kuwoDetail(3), undefined, true);
+  assert.equal(result.unverified, 3);
+  assert.deepEqual(requests, ['/v1/playlists', '/v1/playlists/kuwo:80/tracks']);
+});
+
+for (const outcome of ['uncertain', 'wrong_playlist']) {
+  test('Kuwo never repeats creation or touches a playlist after a ' + outcome + ' response', async (t) => {
+    const { service, connect, requests } = await setup(t, (request, body, response) => {
+      assert.equal(request.url, '/v1/playlists');
+      if (outcome === 'uncertain') return uncertainKuwoWrite(response);
+      return { playlist_ref: 'kuwo:81', playlist: { id: '80', name: body.name, track_count: 0 } };
+    });
+    await connect('kuwo');
+    const result = await service.push('alice', 'kuwo', kuwoDetail(2), undefined, true);
+    assert.equal(result.added, 0);
+    assert.equal(result.failed, 2);
+    assert.equal(result.playlistId, '');
+    assert.equal(result.url, null);
+    assert.match(result.warning!, /没有提交歌曲/);
+    assert.deepEqual(result.trackIssues?.map(issue => issue.reason), ['not_written', 'not_written']);
+    assert.deepEqual(requests, ['/v1/playlists']);
+  });
+}

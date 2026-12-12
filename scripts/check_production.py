@@ -56,7 +56,10 @@ def classify(service, raw):
             return 'info', 'push.{}.{}'.format(*result.groups())
         check = CHECK.search(line)
         if check:
-            return ('info' if check[2] == 'confirmed' else 'review'), 'write_check.{}.{}'.format(*check.groups())
+            label = 'write_check.{}.{}'.format(*check.groups())
+            if check[1] == 'kuwo' and re.search(r'\bvia=public\b', line):
+                label += '.public'
+            return ('info' if check[2] == 'confirmed' else 'review'), label
         for pattern, prefix in ((PUSH, 'push'), (MATCH, 'match'), (SEARCH, 'qq_search')):
             found = pattern.search(line)
             if found:

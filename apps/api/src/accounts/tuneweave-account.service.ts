@@ -335,6 +335,16 @@ export class TuneWeaveAccountService {
         ...transfer.details(),
       };
       report?.('creating', 0, 1);
+      const unknownKuwoPlaylist = (): AccountPushResult => {
+        // A missing create receipt is never permission to add songs to a same-named playlist.
+        transfer.mark(tracks.keys(), 'not_written');
+        return {
+          platform, playlistId: '', name: playlistName, url: null, added: 0,
+          skipped: detail.items.length - tracks.size, failed: tracks.size,
+          warning: `酷我未确认是否已创建「${playlistName}」，本次没有提交歌曲。请先在酷我 App 查看是否已有同名歌单，避免重复创建。`,
+          ...transfer.details(),
+        };
+      };
       let created: ProviderWrite;
       try {
         if (platform === 'qishui' && resumeEmpty) {
@@ -342,19 +352,23 @@ export class TuneWeaveAccountService {
           created = { playlist_ref: `soda:${playlist.id}`, playlist };
         } else {
           created = await this.client.request<ProviderWrite>(provider, '/v1/playlists', {
-          ...options(), write: true, timeout: WRITE_TIMEOUT_MS,
-          body: { platform: provider, name: playlistName, kind: 'normal', visibility: platform === 'kuwo' ? 'public' : 'private' },
+            ...options(), write: true, timeout: WRITE_TIMEOUT_MS,
+            body: { platform: provider, name: playlistName, kind: 'normal', visibility: platform === 'kuwo' ? 'public' : 'private' },
           });
         }
       } catch (error) {
         if (error instanceof TuneWeaveError && error.getStatus() === 401) {
           await this.credentials.delete({ id: row.id, encryptedToken: row.encryptedToken });
         }
+        if (platform === 'kuwo' && error instanceof TuneWeaveError && error.unconfirmed && error.getStatus() === 502) {
+          return unknownKuwoPlaylist();
+        }
         throw error;
       }
-      const playlistId = trackId(created.playlist?.id);
+      const playlistId = trackId(created?.playlist?.id);
       if (!playlistId || created.playlist_ref !== `${provider}:${playlistId}` ||
         created.playlist?.name !== playlistName || created.playlist.track_count !== 0) {
+        if (platform === 'kuwo') return unknownKuwoPlaylist();
         throw new TuneWeaveError(502, undefined, true);
       }
       report?.('creating', 1, 1);
@@ -409,7 +423,8 @@ export class TuneWeaveAccountService {
           const uncertain = !(error instanceof TuneWeaveError) || error.unconfirmed;
           let authExpired = error instanceof TuneWeaveError && error.getStatus() === 401;
           let remaining = refs;
-          if (uncertain && !authExpired) {
+          const rateLimited = error instanceof TuneWeaveError && error.getStatus() === 429;
+          if (uncertain && !authExpired && !rateLimited) {
             report?.('verifying', batchStart, tracks.size);
             const verification = await this.verifyBatch(provider, created.playlist_ref, refs, batchStart, options);
             authExpired = verification.authExpired;
@@ -418,7 +433,7 @@ export class TuneWeaveAccountService {
             report?.('verifying', result.added, tracks.size);
             new Logger('WriteVerification').log(
               `write_check platform=${platform} outcome=${remaining.length ? 'unverified' : 'confirmed'}` +
-              ` confirmed=${verification.confirmed.size} total=${refs.length}`,
+              ` confirmed=${verification.confirmed.size} total=${refs.length} via=${verification.via}`,
             );
             if (!remaining.length) continue;
           }
@@ -466,21 +481,24 @@ export class TuneWeaveAccountService {
     refs: string[],
     offset: number,
     options: () => AccountRequestOptions,
-  ): Promise<{ confirmed: Set<string>; authExpired: boolean }> {
+  ): Promise<{ confirmed: Set<string>; authExpired: boolean; via: 'account' | 'public' }> {
     // Soda appends. Kuwo controls insertion order, so look at both ends of the new playlist.
     // A count or a partial page is never evidence that any missing ID was written.
     const offsets = provider === 'kuwo' && offset > 0 ? [0, offset] : [offset];
     const limit = provider === 'kuwo' ? WRITE_BATCH_SIZE : refs.length;
     const expected = new Set(refs);
     let confirmed = new Set<string>();
+    let via: 'account' | 'public' = 'account';
+    let usePublic = false;
     for (const wait of VERIFY_DELAYS_MS) {
       if (wait) await delay(wait);
+      via = usePublic ? 'public' : 'account';
       const observed = new Set<string>();
       try {
         for (const start of offsets) {
           const path = `/v1/playlists/${playlistRef}/tracks?limit=${limit}&offset=${start}`;
           const tracks = await this.client.request<(Pick<ProviderTrack, 'id' | 'platform'> & { ref: string })[]>(
-            provider, path, { ...options(), timeout: VERIFY_TIMEOUT_MS },
+            provider, path, { ...(usePublic ? {} : options()), timeout: VERIFY_TIMEOUT_MS },
           );
           if (!Array.isArray(tracks)) continue;
           for (const track of tracks) {
@@ -488,14 +506,20 @@ export class TuneWeaveAccountService {
                 track.ref === `${provider}:${track.id}` && expected.has(track.ref)) observed.add(track.ref);
           }
           confirmed = observed;
-          if (confirmed.size === refs.length) return { confirmed, authExpired: false };
+          if (confirmed.size === refs.length) return { confirmed, authExpired: false, via };
         }
       } catch (error) {
-        if (error instanceof TuneWeaveError && error.getStatus() === 401) return { confirmed, authExpired: true };
+        if (error instanceof TuneWeaveError && error.getStatus() === 401) {
+          return { confirmed, authExpired: !usePublic, via };
+        }
         if (error instanceof ConflictException || (error instanceof TuneWeaveError && error.getStatus() === 429)) break;
+        // Kuwo creation requires explicit public consent. Without a credential TuneWeave reads
+        // the same ID through its public catalog, independent of the account snapshot that failed.
+        if (provider === 'kuwo' && error instanceof TuneWeaveError && error.getStatus() === 502 &&
+          (error.providerCode === 'upstream_error' || error.providerCode === 'upstream_timeout')) usePublic = true;
       }
     }
-    return { confirmed, authExpired: false };
+    return { confirmed, authExpired: false, via };
   }
 
   private async matchTracks(

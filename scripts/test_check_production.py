@@ -37,6 +37,10 @@ class ProductionChecks(unittest.TestCase):
                          ('info', 'write_check.kuwo.confirmed'))
         self.assertEqual(classify('api', 'write_check platform=kuwo outcome=unverified confirmed=0 total=1'),
                          ('review', 'write_check.kuwo.unverified'))
+        self.assertEqual(classify('api', 'write_check platform=kuwo outcome=confirmed confirmed=100 total=100 via=public'),
+                         ('info', 'write_check.kuwo.confirmed.public'))
+        self.assertEqual(classify('api', 'write_check platform=kuwo outcome=unverified confirmed=10 total=100 via=public'),
+                         ('review', 'write_check.kuwo.unverified.public'))
         self.assertEqual(classify('mysql', '[ERROR] no space left on device'),
                          ('review', 'mysql.error'))
         self.assertEqual(classify('kernel', 'Out of memory: Killed process 1 (mysqld)'),
